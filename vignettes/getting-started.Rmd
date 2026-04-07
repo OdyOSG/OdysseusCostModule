@@ -1,0 +1,448 @@
+---
+title: "Getting Started: Your First Cost Analysis"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting Started: Your First Cost Analysis}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  eval     = FALSE
+)
+```
+
+This vignette walks through a complete cost analysis from database connection to
+interpretable results. We will analyse 30-day post-index healthcare costs for a
+Type 2 Diabetes cohort stored in an OMOP CDM database.
+
+---
+
+## Prerequisites
+
+Install the package and its core dependencies:
+
+```{r install}
+# From CRAN (once released)
+install.packages("OdysseusCostModule")
+
+# Development version from GitHub
+remotes::install_github("OdysseusAnalytics/OdysseusCostModule")
+```
+
+You will also need a compatible database driver. For example:
+
+```{r drivers}
+# PostgreSQL
+install.packages("RPostgres")
+
+# SQL Server
+install.packages("odbc")
+
+# BigQuery
+install.packages("bigrquery")
+```
+
+Load the package:
+
+```{r load}
+library(OdysseusCostModule)
+library(DatabaseConnector)
+```
+
+---
+
+## Connecting to the Database
+
+`runAllCosts()` accepts either an active connection object or connection details.
+Using **connection details** is recommended because the package will manage the
+connection lifecycle, including disconnecting automatically when the analysis
+completes.
+
+### PostgreSQL
+
+```{r connect-pg}
+connectionDetails <- DatabaseConnector::createConnectionDetails(
+  dbms     = "postgresql",
+  server   = "localhost/ohdsi",
+  user     = "ohdsi_admin",
+  password = Sys.getenv("PG_PASSWORD"),
+  port     = 5432L
+)
+```
+
+### Microsoft SQL Server
+
+```{r connect-sql}
+connectionDetails <- DatabaseConnector::createConnectionDetails(
+  dbms              = "sql server",
+  server            = "myserver\\MSSQLSERVER",
+  user              = "sa",
+  password          = Sys.getenv("SQL_PASSWORD"),
+  port              = 1433L,
+  extraSettings     = "trustServerCertificate=true"
+)
+```
+
+### Google BigQuery
+
+```{r connect-bq}
+connectionDetails <- DatabaseConnector::createConnectionDetails(
+  dbms = "bigquery",
+  connectionString = paste0(
+    "jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;",
+    "ProjectId=my-gcp-project;OAuthType=0;",
+    "OAuthServiceAcctEmail=my-sa@my-project.iam.gserviceaccount.com;",
+    "OAuthPvtKeyPath=/path/to/key.json"
+  )
+)
+```
+
+### Oracle
+
+```{r connect-ora}
+connectionDetails <- DatabaseConnector::createConnectionDetails(
+  dbms     = "oracle",
+  server   = "//myserver:1521/ORCL",
+  user     = "ohdsi",
+  password = Sys.getenv("ORA_PASSWORD")
+)
+```
+
+> **Tip:** Never hard-code passwords. Use `Sys.getenv()` with an `.Renviron` file,
+> `keyring::key_get()`, or dedicated secrets management for production jobs.
+
+---
+
+## Understanding Cost Measures
+
+Choose which financial dimensions to analyse. The most common choice is
+`"total_charge"` (the billed amount), but claims data may record several
+components simultaneously:
+
+```{r measures-table, eval = TRUE, echo = FALSE}
+measures <- data.frame(
+  Argument = c(
+    "total_charge", "total_cost", "total_paid",
+    "paid_by_payer", "paid_by_patient",
+    "paid_patient_copay", "paid_patient_coinsurance",
+    "paid_patient_deductible"
+  ),
+  Description = c(
+    "Amount billed by the provider",
+    "Insurer's allowed / adjudicated amount",
+    "Total amount actually paid (payer + patient)",
+    "Portion paid by the primary insurer",
+    "Total patient out-of-pocket responsibility",
+    "Fixed copayment paid by the patient",
+    "Percentage-based patient cost-sharing",
+    "Patient deductible contribution for the claim"
+  ),
+  stringsAsFactors = FALSE
+)
+knitr::kable(measures, align = c("l", "l"))
+```
+
+You can request multiple measures in a single run; each measure becomes a separate
+stratum in the output:
+
+```{r measures-usage}
+costMeasures <- c("total_charge", "paid_by_payer", "paid_by_patient")
+```
+
+---
+
+## Defining the Analysis Window
+
+The **analysis window** specifies the time interval around each cohort member's
+index date (cohort start) or cohort exit (cohort end) over which costs are
+captured. It is a named list with four elements:
+
+| Element | Values | Meaning |
+|---------|--------|---------|
+| `startWith` | `"start"` / `"end"` | Anchor for the window start |
+| `startOffset` | integer (days) | Days added to the anchor (negative = before) |
+| `endWith` | `"start"` / `"end"` | Anchor for the window end |
+| `endOffset` | integer (days) | Days added to the anchor (negative = before) |
+
+### Common window patterns
+
+```{r windows, eval = TRUE, echo = FALSE}
+scenarios <- data.frame(
+  Scenario = c(
+    "30-day post-index",
+    "6-month pre-index",
+    "Full cohort period",
+    "1-year post-index",
+    "30-day post-discharge",
+    "Hospitalisation only"
+  ),
+  startWith = c("start", "start", "start", "start", "end", "end"),
+  startOffset = c(0L, -180L, 0L, 0L, 0L, -30L),
+  endWith = c("start", "start", "end", "start", "end", "end"),
+  endOffset = c(30L, -1L, 0L, 365L, 30L, 0L),
+  stringsAsFactors = FALSE
+)
+knitr::kable(scenarios)
+```
+
+```{r window-30day}
+# 30-day post-index window (day 0 through day 30)
+window_30d <- list(
+  startWith   = "start",
+  startOffset = 0L,
+  endWith     = "start",
+  endOffset   = 30L
+)
+
+# 6-month pre-index baseline window (day -180 through day -1)
+window_pre6m <- list(
+  startWith   = "start",
+  startOffset = -180L,
+  endWith     = "start",
+  endOffset   = -1L
+)
+
+# Full cohort observation period
+window_full <- list(
+  startWith   = "start",
+  startOffset = 0L,
+  endWith     = "end",
+  endOffset   = 0L
+)
+```
+
+---
+
+## Running `runAllCosts()`
+
+### Minimal call
+
+```{r minimal}
+results <- runAllCosts(
+  connectionDetails    = connectionDetails,
+  cdmDatabaseSchema    = "cdm_531",
+  cohortDatabaseSchema = "results",
+  cohortTable          = "cohort",
+  window               = window_30d
+)
+```
+
+This runs all three analysis types (`"overall"`, `"domain"`, `"conceptSet"`) for
+the default cohort ID (13) using `"total_charge"` as the cost measure.
+
+### Typical call with explicit options
+
+```{r typical}
+results <- runAllCosts(
+  connectionDetails    = connectionDetails,
+  cdmDatabaseSchema    = "cdm_531",
+  cohortDatabaseSchema = "results",
+  cohortTable          = "cohort",
+  cohortIds            = c(101L, 102L), # two cohorts compared simultaneously
+  workDatabaseSchema   = "scratch", # dedicated scratch schema for temp tables
+  window               = window_30d,
+  costMeasures         = c("total_charge", "paid_by_patient"),
+  which                = c("overall", "domain"),
+  excludeNegativeCosts = TRUE
+)
+```
+
+### Full parameter reference
+
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `connection` | `NULL` | Active `DatabaseConnectorConnection`. Use this **or** `connectionDetails`. |
+| `connectionDetails` | `NULL` | `ConnectionDetails` object. The package connects and disconnects automatically. |
+| `cdmDatabaseSchema` | — | Schema containing CDM tables (`person`, `cost`, etc.). |
+| `cohortDatabaseSchema` | — | Schema containing the cohort table. |
+| `cohortTable` | — | Name of the cohort table (OMOP standard format). |
+| `cohortIds` | `13` | Integer vector of cohort IDs to analyse. |
+| `workDatabaseSchema` | `cohortDatabaseSchema` | Schema for intermediate result tables. |
+| `tempEmulationSchema` | `NULL` | Required for Oracle, BigQuery, and PDW. See [Advanced vignette](advanced.html). |
+| `window` | — | Named list defining the time window (see above). |
+| `costMeasures` | `"total_charge"` | Character vector of measures to compute. |
+| `conceptSets` | `NULL` | Named list of CIRCE concept set expressions (required when `"conceptSet"` is in `which`). |
+| `which` | all three | Character vector: `"overall"`, `"domain"`, `"conceptSet"`. |
+| `domainsToUse` | all domains | Subset of domains for domain-level analysis. |
+| `excludeNegativeCosts` | `TRUE` | Drop records with negative cost values. |
+| `excludeZeroCostPatients` | `FALSE` | Exclude persons with zero total cost for the window. |
+
+---
+
+## Understanding the Output
+
+`runAllCosts()` returns a **list of two data frames**:
+
+```{r output-structure}
+# results is a list of length 2
+length(results) # 2
+names(results) # the two result table names (e.g. "#c_metrics", "#c_distr")
+```
+
+### Element 1: Cost Metrics (`c_metrics`)
+
+Per-person-per-year (PPPY) and per-person-per-month (PPPM) normalised cost values.
+These are the primary outputs used for reporting and cross-study comparisons.
+
+```{r metrics-example, eval = TRUE, echo = FALSE}
+metrics <- data.frame(
+  cohort_definition_id = c(101L, 101L, 102L, 102L),
+  analysis_type = c("overall", "overall", "overall", "overall"),
+  cost_measure = c(
+    "total_charge", "paid_by_patient",
+    "total_charge", "paid_by_patient"
+  ),
+  count_value = c(1247L, 1247L, 983L, 983L),
+  pppy_value = c(14327.44, 1821.09, 11204.31, 1402.16),
+  pppm_value = c(1193.95, 151.76, 933.69, 116.85),
+  stringsAsFactors = FALSE
+)
+knitr::kable(metrics, digits = 2)
+```
+
+### Element 2: Distribution Statistics (`c_distr`)
+
+Full distributional statistics including mean, standard deviation, decile
+percentiles, and count, stratified by cohort, analysis type, and cost measure.
+
+```{r distr-example, eval = TRUE, echo = FALSE}
+distr <- data.frame(
+  cohort_definition_id = c(101L, 101L),
+  cost_measure         = c("total_charge", "paid_by_patient"),
+  count_value          = c(1247L, 1247L),
+  min_value            = c(0.00, 0.00),
+  max_value            = c(187432.50, 12847.00),
+  average_value        = c(4318.72, 548.95),
+  stdev_value          = c(9241.30, 1203.47),
+  median_value         = c(1842.00, 211.50),
+  p10_value            = c(142.00, 0.00),
+  p25_value            = c(623.50, 42.00),
+  p75_value            = c(5418.90, 684.25),
+  p90_value            = c(12047.30, 1821.00),
+  stringsAsFactors     = FALSE
+)
+knitr::kable(distr, digits = 2)
+```
+
+Key fields:
+
+- **`count_value`** — Number of persons in the stratum with at least one cost record.
+- **`average_value`** / **`stdev_value`** — Mean and standard deviation of per-event
+  cost values (not per-person totals).
+- **`median_value`**, **`p10_value`** … **`p90_value`** — Distributional percentiles.
+  Because healthcare costs are severely right-skewed, the median is usually a better
+  summary than the mean.
+
+---
+
+## A Complete Type 2 Diabetes Example
+
+The following workflow analyses 30-day post-index costs for a Type 2 Diabetes
+cohort (cohort ID 201) against a matched control cohort (cohort ID 202).
+
+```{r full-example}
+library(OdysseusCostModule)
+library(DatabaseConnector)
+
+## ── 1. Connection ──────────────────────────────────────────────────────────────
+connectionDetails <- createConnectionDetails(
+  dbms     = "postgresql",
+  server   = "myserver/clinical_db",
+  user     = Sys.getenv("DB_USER"),
+  password = Sys.getenv("DB_PASS")
+)
+
+## ── 2. Analysis window: 1 year post-index ─────────────────────────────────────
+window_1yr <- list(
+  startWith   = "start",
+  startOffset = 0L,
+  endWith     = "start",
+  endOffset   = 365L
+)
+
+## ── 3. Run analysis ───────────────────────────────────────────────────────────
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "study_results",
+  cohortTable = "t2dm_cohorts",
+  cohortIds = c(201L, 202L),
+  workDatabaseSchema = "study_scratch",
+  window = window_1yr,
+  costMeasures = c("total_charge", "total_paid", "paid_by_patient"),
+  which = c("overall", "domain"),
+  excludeNegativeCosts = TRUE,
+  excludeZeroCostPatients = FALSE
+)
+
+## ── 4. Extract results ────────────────────────────────────────────────────────
+metrics <- results[[1]]
+distr <- results[[2]]
+
+## ── 5. Compare cohorts on total charge PPPY ───────────────────────────────────
+overall_charge <- subset(
+  metrics,
+  cost_measure == "total_charge" & analysis_type == "overall"
+)
+overall_charge[, c("cohort_definition_id", "count_value", "pppy_value")]
+
+## ── 6. Identify the highest-cost domain ──────────────────────────────────────
+domain_charge <- subset(metrics, cost_measure == "total_charge" &
+  analysis_type == "domain" &
+  cohort_definition_id == 201L)
+domain_charge[
+  order(-domain_charge$pppy_value),
+  c("domain", "count_value", "pppy_value")
+]
+```
+
+---
+
+## Reusing an Existing Connection
+
+If you are running multiple analyses in the same session, pass an active
+connection and the package will leave it open when the function returns:
+
+```{r reuse-conn}
+connection <- DatabaseConnector::connect(connectionDetails)
+
+# First analysis: T2DM cohort
+res_t2dm <- runAllCosts(
+  connection           = connection,
+  cdmDatabaseSchema    = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable          = "cohort",
+  cohortIds            = 201L,
+  window               = window_1yr,
+  costMeasures         = "total_charge",
+  which                = "overall"
+)
+
+# Second analysis: control cohort (connection still open)
+res_ctrl <- runAllCosts(
+  connection           = connection,
+  cdmDatabaseSchema    = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable          = "cohort",
+  cohortIds            = 202L,
+  window               = window_1yr,
+  costMeasures         = "total_charge",
+  which                = "overall"
+)
+
+DatabaseConnector::disconnect(connection)
+```
+
+---
+
+## Next Steps
+
+- **[Working with Concept Sets](concept-sets.html)** — Learn how to compute costs
+  for specific clinical concepts like diabetes medications or cardiovascular
+  procedures.
+- **[Advanced Analytics](advanced.html)** — Outlier handling, disease-related
+  cost methodology, and output visualisation.

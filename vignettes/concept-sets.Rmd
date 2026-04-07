@@ -1,0 +1,424 @@
+---
+title: "Working with Concept Sets"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Working with Concept Sets}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  eval     = FALSE
+)
+```
+
+Concept sets are the standard OMOP mechanism for defining clinical phenomena —
+a disease, a drug class, a procedure type — as a collection of vocabulary concepts.
+OdysseusCostModule can compute costs attributed to specific concept sets without
+requiring Java or CirceR.
+
+This vignette explains:
+
+1. How concept sets are structured in OMOP (the CIRCE format)
+2. How to express them in R or as JSON strings
+3. How `buildConceptSetQuery()` resolves them to SQL
+4. How to run a concept-set-level cost analysis with `computeCostByConceptSet()`
+
+---
+
+## OMOP Concept Sets and the CIRCE Format
+
+A **concept set** is a list of concepts with optional flags that control how the
+vocabulary hierarchy is traversed:
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| `includeDescendants` | `FALSE` | Also include all standard descendants in the vocabulary hierarchy |
+| `includeMapped` | `FALSE` | Include source concepts that map to the included standard concepts |
+| `isExcluded` | `FALSE` | Exclude this concept (and optionally its descendants) from the set |
+
+ATLAS exports concept sets in CIRCE JSON format. For example, a concept set for
+*Type 2 Diabetes* might look like:
+
+```json
+{
+  "items": [
+    {
+      "concept": {
+        "CONCEPT_ID": 201826,
+        "CONCEPT_NAME": "Type 2 diabetes mellitus",
+        "DOMAIN_ID": "Condition",
+        "VOCABULARY_ID": "SNOMED"
+      },
+      "includeDescendants": true,
+      "isExcluded": false
+    }
+  ]
+}
+```
+
+The only fields that OdysseusCostModule requires are `CONCEPT_ID` in the `concept`
+object, and the optional flags `includeDescendants`, `includeMapped`, and
+`isExcluded`. The descriptive metadata fields (`CONCEPT_NAME`, `DOMAIN_ID`, etc.)
+are accepted but ignored.
+
+---
+
+## Expressing Concept Sets in R
+
+You can define concept sets as R lists. This is the most readable format for
+concept sets you maintain in code.
+
+### Single-concept set (exact match)
+
+```{r single-concept}
+# Type 2 Diabetes Mellitus — only the exact standard concept, no descendants
+t2dm_exact <- list(
+  items = list(
+    list(concept = list(CONCEPT_ID = 201826))
+  )
+)
+```
+
+### With descendant expansion
+
+```{r with-descendants}
+# Type 2 Diabetes Mellitus — all descendants in the SNOMED hierarchy
+t2dm_broad <- list(
+  items = list(
+    list(
+      concept            = list(CONCEPT_ID = 201826),
+      includeDescendants = TRUE
+    )
+  )
+)
+```
+
+### Multi-concept set with exclusion
+
+```{r multi-concept}
+# Insulin products:
+#   Include   CONCEPT_ID 1596977  (Insulin)         + descendants
+#   Include   CONCEPT_ID 132811   (Insulin, Regular) + descendants
+#   Exclude   CONCEPT_ID 1516976  (NPH Insulin)      + descendants
+insulin_concepts <- list(
+  items = list(
+    list(
+      concept            = list(CONCEPT_ID = 1596977),
+      includeDescendants = TRUE
+    ),
+    list(
+      concept            = list(CONCEPT_ID = 132811),
+      includeDescendants = TRUE
+    ),
+    list(
+      concept            = list(CONCEPT_ID = 1516976),
+      includeDescendants = TRUE,
+      isExcluded         = TRUE
+    )
+  )
+)
+```
+
+### Including source-coded concepts
+
+```{r with-mapped}
+# ICD-10 diabetes codes mapped to the standard concept 201826
+t2dm_with_source <- list(
+  items = list(
+    list(
+      concept            = list(CONCEPT_ID = 201826),
+      includeDescendants = TRUE,
+      includeMapped      = TRUE # picks up ICD-10/ICD-9 source codes
+    )
+  )
+)
+```
+
+---
+
+## Using JSON Strings
+
+If you export concept sets from ATLAS as JSON files, pass the JSON string directly.
+`buildConceptSetQuery()` parses it automatically:
+
+```{r json-string}
+# Read a JSON file exported from ATLAS
+t2dm_json <- readLines("t2dm_concept_set.json", warn = FALSE)
+t2dm_json <- paste(t2dm_json, collapse = "\n")
+
+# Or define inline
+t2dm_json <- '{
+  "items": [
+    {
+      "concept": { "CONCEPT_ID": 201826 },
+      "includeDescendants": true
+    }
+  ]
+}'
+```
+
+R lists and JSON strings are fully interchangeable throughout the package API.
+
+---
+
+## `buildConceptSetQuery()`: How It Works
+
+```{r build-single}
+sql <- buildConceptSetQuery(
+  conceptSetExpression = t2dm_broad,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+cat(sql)
+```
+
+The function returns a `SELECT` statement that resolves the concept set to a set of
+`concept_id` values. The generated SQL looks like:
+
+```sql
+-- (Simplified for illustration)
+SELECT DISTINCT c.concept_id
+FROM cdm_v5.concept c
+WHERE c.concept_id IN (201826)
+
+UNION
+
+SELECT DISTINCT ca.descendant_concept_id
+FROM cdm_v5.concept_ancestor ca
+WHERE ca.ancestor_concept_id IN (201826)
+```
+
+When `isExcluded` items are present, the excluded concepts are subtracted using
+`EXCEPT` / `MINUS` (dialect-appropriate):
+
+```sql
+SELECT concept_id FROM (...included...)
+EXCEPT
+SELECT concept_id FROM (...excluded...)
+```
+
+`buildConceptSetQuery()` accepts any schema name in `vocabularyDatabaseSchema`,
+or leave it as `"@vocabulary_database_schema"` (the default) to get a SqlRender
+parameterised template that you can render separately:
+
+```{r parameterised}
+# Get a parameterised template
+template_sql <- buildConceptSetQuery(t2dm_broad)
+
+# Render it later with SqlRender
+final_sql <- SqlRender::render(
+  template_sql,
+  vocabulary_database_schema = "cdm_v5"
+)
+```
+
+### Building queries for multiple concept sets at once
+
+`buildConceptSetQueries()` (note the plural) accepts a **named list** of concept
+set expressions and returns a named character vector of SQL strings:
+
+```{r build-multiple}
+concept_sets <- list(
+  t2dm = t2dm_broad,
+  insulin = insulin_concepts,
+  hypertension = list(
+    items = list(
+      list(concept = list(CONCEPT_ID = 316866), includeDescendants = TRUE)
+    )
+  )
+)
+
+sql_queries <- buildConceptSetQueries(
+  conceptSets              = concept_sets,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+
+# Named character vector
+names(sql_queries) # "t2dm" "insulin" "hypertension"
+nchar(sql_queries) # lengths of each SQL string
+```
+
+---
+
+## `computeCostByConceptSet()`
+
+This function computes costs for records whose primary concept falls within one or
+more concept sets. It iterates over every combination of domain and cost measure,
+joining concept set membership to cost records in each CDM domain table.
+
+```{r compute-cs}
+library(OdysseusCostModule)
+library(DatabaseConnector)
+
+connection <- DatabaseConnector::connect(connectionDetails)
+
+computeCostByConceptSet(
+  connection           = connection,
+  cdmDatabaseSchema    = "cdm_v5",
+  workDatabaseSchema   = "scratch",
+  conceptSets          = concept_sets,
+  costMeasures         = c("total_charge", "paid_by_patient"),
+  excludeNegativeCosts = TRUE
+)
+```
+
+Results are written to the `#cost_by_concept_set` temp table (or the table named
+in `sourceTable`). In a typical workflow you call `computeCostStatistics()` on it
+next, or use `runAllCosts()` which orchestrates the entire pipeline.
+
+### Integrated workflow with `runAllCosts()`
+
+The most ergonomic approach is to pass concept sets to `runAllCosts()`:
+
+```{r run-with-cs}
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  cohortIds = 201L,
+  window = list(
+    startWith   = "start",
+    startOffset = 0L,
+    endWith     = "start",
+    endOffset   = 365L
+  ),
+  costMeasures = "total_charge",
+  which = c("overall", "conceptSet"),
+  conceptSets = concept_sets
+)
+```
+
+The statistics for each concept set appear as separate rows in the result tables,
+keyed by `concept_set_name`.
+
+---
+
+## Clinical Example: T2DM Medication Cost Analysis
+
+The following example computes one-year costs attributable to five Second-line
+T2DM drug classes and one metabolic complication:
+
+```{r clinical-example}
+# ── Concept set definitions ─────────────────────────────────────────────────
+cs_metformin <- list(items = list(
+  list(concept = list(CONCEPT_ID = 1503297L), includeDescendants = TRUE)
+))
+
+cs_sglt2 <- list(items = list(
+  list(concept = list(CONCEPT_ID = 792484L), includeDescendants = TRUE) # empagliflozin class
+))
+
+cs_glp1 <- list(items = list(
+  list(concept = list(CONCEPT_ID = 1544838L), includeDescendants = TRUE) # semaglutide class
+))
+
+cs_insulin <- list(items = list(
+  list(concept = list(CONCEPT_ID = 1596977L), includeDescendants = TRUE),
+  # Exclude NPH (intermediate-acting) from the modern insulin comparison
+  list(concept = list(CONCEPT_ID = 1516976L), includeDescendants = TRUE, isExcluded = TRUE)
+))
+
+cs_ckd <- list(items = list(
+  list(concept = list(CONCEPT_ID = 46271022L), includeDescendants = TRUE) # CKD stage 3+
+))
+
+# ── Run analysis ────────────────────────────────────────────────────────────
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "t2dm_cohort",
+  cohortIds = 201L,
+  window = list(
+    startWith = "start", startOffset = 0L,
+    endWith = "start", endOffset = 365L
+  ),
+  costMeasures = c("total_charge", "paid_by_patient"),
+  which = c("overall", "conceptSet"),
+  conceptSets = list(
+    metformin = cs_metformin,
+    sglt2i    = cs_sglt2,
+    glp1ra    = cs_glp1,
+    insulin   = cs_insulin,
+    ckd       = cs_ckd
+  )
+)
+
+# ── Compare drug class costs ────────────────────────────────────────────────
+cs_metrics <- subset(
+  results[[1]],
+  cost_measure == "total_charge" & analysis_type == "conceptSet"
+)
+cs_metrics[
+  order(-cs_metrics$pppy_value),
+  c("concept_set_name", "count_value", "pppy_value")
+]
+```
+
+Expected output shape (values are illustrative):
+
+```{r cs-output, eval = TRUE, echo = FALSE}
+out <- data.frame(
+  concept_set_name = c("insulin", "glp1ra", "ckd", "sglt2i", "metformin"),
+  count_value      = c(312L, 189L, 427L, 241L, 503L),
+  pppy_value       = c(8421.30, 6312.80, 5104.20, 4218.90, 1203.40),
+  stringsAsFactors = FALSE
+)
+knitr::kable(out, digits = 2)
+```
+
+---
+
+## Concept Set Design Patterns
+
+### Use `includeDescendants = TRUE` by default for condition and drug concepts
+
+Vocabulary hierarchies in OMOP are deep. A condition concept like *Type 2 Diabetes
+Mellitus* (SNOMED 201826) has dozens of children (e.g., *Type 2 diabetes with
+diabetic nephropathy*). Drug ingredient concepts similarly have hundreds of
+descendants covering specific products and strengths. Almost always you should set
+`includeDescendants = TRUE`.
+
+### Pin exact concepts for procedures and devices
+
+Procedure and device concepts often do not have meaningful hierarchies and the
+descendants may represent very different procedures. For these, use exact concept
+IDs without descendant expansion.
+
+### Build exclusion hierarchies carefully
+
+When using `isExcluded`, descendants of the excluded concept are not automatically
+excluded unless you also set `includeDescendants = TRUE` on the exclusion item:
+
+```{r exclusion-pattern}
+# WRONG: excludes only CONCEPT_ID 1516976 itself, not its children
+list(concept = list(CONCEPT_ID = 1516976), isExcluded = TRUE)
+
+# CORRECT: excludes CONCEPT_ID 1516976 and all its descendants
+list(
+  concept            = list(CONCEPT_ID = 1516976),
+  includeDescendants = TRUE,
+  isExcluded         = TRUE
+)
+```
+
+### Validate generated SQL before large runs
+
+For large concept sets, review the generated SQL before committing to a full
+analysis run:
+
+```{r validate}
+sql <- buildConceptSetQuery(my_concept_set, vocabularyDatabaseSchema = "cdm_v5")
+cat(substr(sql, 1, 500)) # inspect the first 500 characters
+```
+
+---
+
+## Next Steps
+
+- **[Advanced Analytics](advanced.html)** — Disease-related cost analysis, outlier
+  trimming, and interpreting statistics outputs.

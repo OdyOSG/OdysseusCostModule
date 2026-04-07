@@ -1,0 +1,313 @@
+---
+title: "Concept Sets Without CirceR: The Pure-R Resolver"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Concept Sets Without CirceR}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  eval     = FALSE
+)
+```
+
+OdysseusCostModule resolves OMOP concept set expressions to SQL entirely in pure
+R --- no Java Virtual Machine, no CirceR package, and no Atlas connection required.
+This vignette explains how the resolver works, how to use it, and how to migrate
+existing CirceR-based workflows to the package native API.
+
+---
+
+## Background: What CirceR Does (and Why We Replaced It)
+
+[CirceR](https://github.com/OHDSI/CirceR) is the standard OHDSI R package for
+translating CIRCE concept set JSON into SQL. It works well, but it requires:
+
+- A working Java Runtime Environment (JRE 8+)
+- The `rJava` package correctly linked to the JVM
+- Additional OHDSI Java libraries bundled with CirceR
+
+These requirements make CirceR fragile in containerised, cloud, or minimal-footprint
+environments where a JVM is unavailable or undesirable.
+
+OdysseusCostModule ships its own pure-R implementation of the same resolver logic,
+`buildConceptSetQuery()`. It produces **identical SQL** to what CirceR would
+generate for the same input, but has no Java or rJava dependency.
+
+---
+
+## The CIRCE Concept Set Format
+
+OdysseusCostModule uses the same **CIRCE R list format** that Atlas exports and
+CirceR consumes. Nothing about the input format changes --- only the resolver
+implementation.
+
+A concept set expression is an R list with a single `items` element, where each
+item specifies a concept and optional traversal flags:
+
+| Flag | Type | Default | Effect |
+|------|------|---------|--------|
+| `includeDescendants` | logical | `FALSE` | Expand to all standard vocabulary descendants |
+| `includeMapped` | logical | `FALSE` | Include source concepts that map to this concept |
+| `isExcluded` | logical | `FALSE` | Remove this concept (and its expansion) from the set |
+
+```{r circe-format}
+# Simple exact-match concept set
+t2dm_exact <- list(
+  items = list(
+    list(concept = list(CONCEPT_ID = 201826))
+  )
+)
+
+# With descendant expansion (the common case for conditions and drugs)
+t2dm_broad <- list(
+  items = list(
+    list(
+      concept            = list(CONCEPT_ID = 201826),
+      includeDescendants = TRUE
+    )
+  )
+)
+
+# With inclusion and exclusion
+insulin_modern <- list(
+  items = list(
+    list(concept = list(CONCEPT_ID = 1596977L), includeDescendants = TRUE), # all insulin
+    list(
+      concept = list(CONCEPT_ID = 1516976L), includeDescendants = TRUE, # minus NPH
+      isExcluded = TRUE
+    )
+  )
+)
+```
+
+JSON strings exported from Atlas are also accepted directly:
+
+```{r json-accepted}
+t2dm_json <- '{
+  "items": [
+    { "concept": { "CONCEPT_ID": 201826 }, "includeDescendants": true }
+  ]
+}'
+
+# Identical result to the R list form above
+```
+
+---
+
+## `buildConceptSetQuery()`: The Pure-R Resolver
+
+`buildConceptSetQuery()` takes a single concept set expression and returns a
+self-contained SQL `SELECT` statement that resolves to a column of `concept_id`
+values.
+
+```{r build-single}
+library(OdysseusCostModule)
+
+sql <- buildConceptSetQuery(
+  conceptSetExpression     = t2dm_broad,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+cat(sql)
+```
+
+The generated SQL uses `CONCEPT` and `CONCEPT_ANCESTOR` joins to expand
+descendants, and `CONCEPT_RELATIONSHIP` joins for mapped concepts. Excluded
+concepts are removed with a `LEFT JOIN ... WHERE ... IS NULL` pattern.
+
+### Parameterised templates
+
+Omit `vocabularyDatabaseSchema` (or pass the default `"@vocabulary_database_schema"`)
+to get a SqlRender-parameterised template that you can render and cache separately:
+
+```{r parameterised}
+template <- buildConceptSetQuery(t2dm_broad) # uses "@vocabulary_database_schema"
+
+final_sql <- SqlRender::render(
+  template,
+  vocabulary_database_schema = "cdm_v5"
+)
+```
+
+### Multiple concept sets at once
+
+`buildConceptSetQueries()` (plural) accepts a named list of expressions and returns
+a named list of SQL strings:
+
+```{r build-multiple}
+concept_sets <- list(
+  t2dm = t2dm_broad,
+  insulin = insulin_modern,
+  hypertension = list(items = list(
+    list(concept = list(CONCEPT_ID = 316866L), includeDescendants = TRUE)
+  ))
+)
+
+sql_list <- buildConceptSetQueries(
+  conceptSetList           = concept_sets,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+
+names(sql_list) # "t2dm"  "insulin"  "hypertension"
+```
+
+---
+
+## Using Concept Sets in Cost Analyses
+
+### `computeCostByConceptSet()`
+
+Pass your named concept set list to the cost function. The function calls
+`buildConceptSetQueries()` internally, so you never need to generate the SQL
+yourself:
+
+```{r compute-cs}
+library(DatabaseConnector)
+
+connection <- DatabaseConnector::connect(connectionDetails)
+
+computeCostByConceptSet(
+  connection           = connection,
+  cdmDatabaseSchema    = "cdm_v5",
+  workDatabaseSchema   = "scratch",
+  conceptSets          = concept_sets,
+  costMeasures         = c("total_charge", "paid_by_patient"),
+  excludeNegativeCosts = TRUE
+)
+
+# Results are in temp table #cost_by_concept_set
+```
+
+### `computeDiseaseRelatedCost()`
+
+For encounter-based disease cost attribution (Samant et al. methodology), pass
+a single concept set expression:
+
+```{r disease-cost}
+computeDiseaseRelatedCost(
+  connection        = connection,
+  cdmDatabaseSchema = "cdm_v5",
+  conceptSet        = t2dm_broad, # single CIRCE expression
+  costMeasures      = "total_charge",
+  excludeDomains    = c("Drug")
+)
+```
+
+### Full pipeline with `runAllCosts()`
+
+```{r run-all}
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  cohortIds = 201L,
+  window = list(
+    startWith = "start", startOffset = 0L,
+    endWith   = "start", endOffset   = 365L
+  ),
+  costMeasures = "total_charge",
+  which = c("overall", "domain", "conceptSet"),
+  conceptSets = concept_sets
+)
+```
+
+---
+
+## Migrating from CirceR
+
+If your existing code calls `CirceR::buildConceptSetQuery()`, the migration is a
+direct swap --- the function signature and accepted inputs are identical:
+
+```{r migration}
+# Before (requires Java + rJava + CirceR)
+sql_old <- CirceR::buildConceptSetQuery(t2dm_broad)
+
+# After (pure R, no Java)
+sql_new <- OdysseusCostModule::buildConceptSetQuery(
+  conceptSetExpression     = t2dm_broad,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+```
+
+The output SQL is semantically identical. The only differences are:
+
+1. The schema token style: `"@vocabulary_database_schema"` (snake_case, SqlRender
+   convention) vs CirceR`s `@vocabularyDatabaseSchema` (camelCase).
+2. No JVM startup cost on the first call.
+
+### Converting Atlas JSON exports
+
+Atlas exports concept sets as JSON files. These load directly:
+
+```{r atlas-json}
+cs_json <- paste(readLines("my_concept_set_from_atlas.json", warn = FALSE),
+  collapse = "\n"
+)
+
+sql <- buildConceptSetQuery(
+  conceptSetExpression     = cs_json,
+  vocabularyDatabaseSchema = "cdm_v5"
+)
+```
+
+---
+
+## Validation and Debugging
+
+### Inspect the generated SQL
+
+```{r inspect}
+sql <- buildConceptSetQuery(insulin_modern, vocabularyDatabaseSchema = "cdm_v5")
+cat(sql)
+```
+
+### Input validation errors
+
+`buildConceptSetQuery()` validates its input thoroughly and reports clear errors:
+
+```{r validation-errors}
+# Missing items element
+buildConceptSetQuery(list(concepts = list()))
+#> Error: `conceptSetExpression` must contain an `items` element.
+
+# Non-integer CONCEPT_ID
+buildConceptSetQuery(list(items = list(
+  list(concept = list(CONCEPT_ID = 201826.5))
+)))
+#> Error: ...CONCEPT_ID must be a whole number.
+
+# Empty concept set returns ""
+nchar(buildConceptSetQuery(list(items = list())))
+#> [1] 0
+```
+
+---
+
+## Comparison
+
+| | CirceR | OdysseusCostModule |
+|---|---|---|
+| **Java required** | Yes | No |
+| **rJava required** | Yes | No |
+| **Input format** | CIRCE JSON / R list | CIRCE JSON / R list (identical) |
+| **Output SQL** | Standard CIRCE SQL | Identical |
+| **Works in containers** | Only if JVM present | Always |
+| **Function name** | `CirceR::buildConceptSetQuery()` | `buildConceptSetQuery()` |
+
+The concept set format is unchanged. Only the resolver engine moved from Java to R.
+
+---
+
+## See Also
+
+- **[Working with Concept Sets](concept-sets.html)** --- Full reference for concept
+  set expressions, all flag combinations, and clinical workflow examples.
+- **[Advanced Analytics](advanced.html)** --- Disease-related costs, outlier
+  trimming, and interpreting statistics outputs.
+- [OHDSI CirceR](https://github.com/OHDSI/CirceR) --- The original Java-backed resolver.
+- [OMOP Vocabulary Browser (Athena)](https://athena.ohdsi.org) --- Look up CONCEPT_IDs.

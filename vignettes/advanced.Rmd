@@ -1,0 +1,535 @@
+---
+title: "Advanced Analytics and Output Interpretation"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Advanced Analytics and Output Interpretation}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  eval     = FALSE
+)
+```
+
+This vignette covers topics that become important once you move beyond a basic
+cost analysis:
+
+- Outlier trimming strategies and their analytical implications
+- The Samant disease-related cost methodology (`computeDiseaseRelatedCost()`)
+- Excluding zero-cost patients and the selection bias that can result
+- Analysis window design for common study designs
+- Running on databases that require temp table emulation (Oracle, BigQuery, PDW)
+- Working with the statistics output and producing publication-ready summaries
+- Quiet mode for automated pipelines
+
+---
+
+## Outlier Trimming
+
+Healthcare cost data is extremely right-skewed. High-cost outliers — patients with
+catastrophic illness, transplants, or prolonged ICU stays — can dominate mean cost
+estimates and make inter-cohort comparisons misleading. Two trimming strategies are
+available.
+
+### Choosing a strategy
+
+| Strategy | `outlierMethod` | When to use |
+|----------|----------------|-------------|
+| None | `"none"` (default) | Exploratory analysis; reporting full distributions |
+| Quantile deletion | `"person_total_quantile"` | Removing extreme outliers before mean-based comparisons |
+| Winsorisation | `"person_total_quantile"` + `winsorizeInsteadOfDelete = TRUE` | Preserving sample size while capping extreme values |
+
+> **Note:** Trimming is applied at the **person total** level within each cohort ×
+> cost measure stratum. A person whose total charge across the window exceeds the
+> upper quantile threshold has **all their cost records** in that stratum removed
+> or capped—not just a single extreme event.
+
+### Quantile deletion
+
+```{r quantile-delete}
+computeOverallCost(
+  connection = connection,
+  cdmDatabaseSchema = "cdm_v5",
+  workDatabaseSchema = "scratch",
+  costMeasures = "total_charge",
+  outlierMethod = "person_total_quantile",
+  outlierUpperQuantile = 0.99, # remove patients above the 99th percentile
+  outlierMinPersons = 100L, # only trim strata with at least 100 persons
+  winsorizeInsteadOfDelete = FALSE
+)
+```
+
+Deletion reduces the effective sample size. Report the number of excluded patients
+alongside your results.
+
+### Winsorisation
+
+```{r winsorise}
+computeOverallCost(
+  connection = connection,
+  cdmDatabaseSchema = "cdm_v5",
+  workDatabaseSchema = "scratch",
+  costMeasures = "total_charge",
+  outlierMethod = "person_total_quantile",
+  outlierUpperQuantile = 0.995, # cap at 99.5th percentile
+  outlierMinPersons = 50L,
+  winsorizeInsteadOfDelete = TRUE # cap, do not delete
+)
+```
+
+Winsorisation preserves the entire study population while limiting the influence of
+extreme values on the mean. It is the preferred approach when you need to retain
+statistical power but still reduce the leverage of outliers.
+
+### `outlierMinPersons` guard
+
+Trimming based on a quantile is only statistically valid when the stratum is large
+enough. If a cohort × cost measure stratum has fewer than `outlierMinPersons`
+observations, trimming is silently skipped for that stratum and a diagnostic message
+is emitted. Set `outlierMinPersons` to at least 30–50 for robust quantile estimates.
+
+---
+
+## Disease-Related Costs: The Samant Methodology
+
+`computeDiseaseRelatedCost()` implements the **encounter-based** approach to
+attributing costs to a specific disease, described by Samant et al. (2024).
+
+**What it does:**
+
+1. Identifies all inpatient, outpatient, and emergency department encounters within
+   the analysis window where the disease concept appears as a **primary or secondary**
+   diagnosis.
+2. Sums all costs for those encounters (not just the line item for the diagnosis).
+3. Excludes drug costs by default (use `excludeDomains` to adjust).
+4. Excludes zero and negative cost records.
+
+This is appropriate when you want to capture the *total episode* cost associated
+with a condition, as opposed to the cost of individual events regardless of their
+clinical context.
+
+```{r disease-related}
+library(OdysseusCostModule)
+library(DatabaseConnector)
+
+# Heart failure concept set (SNOMED 316139 + descendants)
+hf_concept_set <- list(
+  items = list(
+    list(concept = list(CONCEPT_ID = 316139L), includeDescendants = TRUE)
+  )
+)
+
+# computeDiseaseRelatedCost() relies on an analysis window temp table that
+# runAllCosts() creates automatically. Pass it via the `which` argument.
+# Use which = "overall" to ensure the window is set up, then follow with the
+# disease-related computation in the same connection session.
+
+connection <- DatabaseConnector::connect(connectionDetails)
+
+# Step 1: create the analysis window (internal helper)
+OdysseusCostModule:::.createAnalysisWindows(
+  connection = connection,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  cohortIds = 201L,
+  window = list(
+    startWith   = "start", startOffset = 0L,
+    endWith     = "start", endOffset   = 365L
+  )
+)
+
+# Step 2: compute disease-related costs
+computeDiseaseRelatedCost(
+  connection        = connection,
+  cdmDatabaseSchema = "cdm_v5",
+  conceptSet        = hf_concept_set,
+  costMeasures      = "total_charge",
+  excludeDomains    = c("Drug"), # default; remove to include drug costs
+  sourceTable       = "#hf_cost"
+)
+
+# Step 3: retrieve the result
+hf_results <- DatabaseConnector::renderTranslateQuerySql(
+  connection = connection,
+  sql        = "SELECT * FROM #hf_cost;"
+)
+
+DatabaseConnector::disconnect(connection)
+```
+
+### Comparison: overall cost vs disease-related cost
+
+| Approach | What is captured | When to use |
+|----------|-----------------|-------------|
+| `computeOverallCost()` | All costs for persons in the cohort window, all domains | Total economic burden; cost comparisons between cohorts |
+| `computeDiseaseRelatedCost()` | Costs for encounters where a specific disease was diagnosed | Incremental/attributable disease cost; real-world evidence submissions |
+
+---
+
+## Excluding Zero-Cost Patients
+
+By default, all persons in the cohort contribute to cost statistics, including
+those with no cost records in the analysis window (who contribute a zero). Setting
+`excludeZeroCostPatients = TRUE` removes these persons from the denominator.
+
+```{r zero-cost}
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  window = list(
+    startWith = "start", startOffset = 0L,
+    endWith = "start", endOffset = 365L
+  ),
+  costMeasures = "total_charge",
+  which = "overall",
+  excludeZeroCostPatients = TRUE
+)
+```
+
+> **Caution:** Excluding zero-cost patients can introduce
+> [selection bias](https://en.wikipedia.org/wiki/Selection_bias).
+> A zero-cost record often means the patient used no healthcare services during the
+> window — which is clinically meaningful. The resulting PPPY estimate will
+> approximate the *conditional* mean (among patients with any utilisation), not the
+> *unconditional* (population-level) mean. Report clearly which estimate you are
+> presenting.
+
+---
+
+## Analysis Window Design Patterns
+
+### Pre/post comparison (matching windows)
+
+Compare 6-month pre-index costs against 6-month post-index costs to quantify the
+incremental impact of a treatment:
+
+```{r pre-post}
+window_pre <- list(
+  startWith = "start", startOffset = -180L,
+  endWith = "start", endOffset = -1L
+)
+window_post <- list(
+  startWith = "start", startOffset = 0L,
+  endWith = "start", endOffset = 180L
+)
+
+res_pre <- runAllCosts(..., window = window_pre, which = "overall")
+res_post <- runAllCosts(..., window = window_post, which = "overall")
+
+# Incremental PPPM = post - pre
+pre_pppm <- res_pre[[1]][res_pre[[1]]$cost_measure == "total_charge", "pppm_value"]
+post_pppm <- res_post[[1]][res_post[[1]]$cost_measure == "total_charge", "pppm_value"]
+cat(sprintf("Incremental PPPM = $%.2f\n", post_pppm - pre_pppm))
+```
+
+### Hospitalisation-only window
+
+Capture costs incurred only *during* an index hospitalisation by anchoring both
+the start and end of the window to cohort end (discharge):
+
+```{r hosp-window}
+window_hosp <- list(
+  startWith   = "start",
+  startOffset = 0L,
+  endWith     = "end",
+  endOffset   = 0L
+)
+```
+
+### 90-day readmission window
+
+```{r readmit-window}
+window_readmit <- list(
+  startWith   = "end", # from discharge
+  startOffset = 1L, # day after discharge
+  endWith     = "end",
+  endOffset   = 90L
+)
+```
+
+---
+
+## Databases Requiring Temp Table Emulation
+
+Platforms like Oracle, Google BigQuery, and Microsoft PDW do not support standard
+SQL Server `#temp` table syntax. Pass a `tempEmulationSchema` to route all temp
+table operations to a persistent schema you have write access to:
+
+```{r oracle}
+results <- runAllCosts(
+  connectionDetails = connectionDetails, # Oracle connectionDetails
+  cdmDatabaseSchema = "CDM_V5",
+  cohortDatabaseSchema = "RESULTS",
+  cohortTable = "COHORT",
+  workDatabaseSchema = "SCRATCH",
+  tempEmulationSchema = "SCRATCH", # must exist; user must have CREATE TABLE
+  window = list(
+    startWith = "start", startOffset = 0L,
+    endWith = "start", endOffset = 365L
+  ),
+  costMeasures = "total_charge",
+  which = "overall"
+)
+```
+
+> **BigQuery note:** BigQuery dataset names replace schema names. Set both
+> `workDatabaseSchema` and `tempEmulationSchema` to a writable dataset in the
+> same project.
+
+---
+
+## Working with the Statistics Output
+
+`runAllCosts()` returns a list with two data frames. Understanding their structure
+is essential for correctly reporting results.
+
+### `c_metrics` — normalised cost metrics
+
+```{r metrics-structure, eval = TRUE, echo = FALSE}
+metrics <- data.frame(
+  cohort_definition_id = c(101L, 101L, 101L),
+  analysis_type        = c("overall", "domain", "domain"),
+  domain               = c(NA, "Drug", "Visit"),
+  cost_measure         = c("total_charge", "total_charge", "total_charge"),
+  count_value          = c(1247L, 843L, 1198L),
+  pppy_value           = c(14327.44, 2841.30, 8941.22),
+  pppm_value           = c(1193.95, 236.78, 745.10),
+  stringsAsFactors     = FALSE
+)
+knitr::kable(metrics, digits = 2)
+```
+
+- **`pppy_value`** — Per-Person-Per-Year cost. Computed as:
+  $\text{PPPY} = \frac{\text{Total costs across all persons}}{\text{Total person-years in window}}$
+- **`pppm_value`** — Per-Person-Per-Month (`pppy / 12`).
+
+These normalised figures allow comparisons across cohorts with different follow-up
+durations and sizes.
+
+### `c_distr` — distributional statistics
+
+```{r distr-structure, eval = TRUE, echo = FALSE}
+distr <- data.frame(
+  cohort_definition_id = c(101L, 101L),
+  analysis_type        = c("overall", "overall"),
+  cost_measure         = c("total_charge", "paid_by_patient"),
+  count_value          = c(1247L, 1247L),
+  min_value            = c(0.00, 0.00),
+  max_value            = c(187432.50, 12847.00),
+  average_value        = c(4318.72, 548.95),
+  stdev_value          = c(9241.30, 1203.47),
+  median_value         = c(1842.00, 211.50),
+  p10_value            = c(142.00, 0.00),
+  p25_value            = c(623.50, 42.00),
+  p75_value            = c(5418.90, 684.25),
+  p90_value            = c(12047.30, 1821.00),
+  stringsAsFactors     = FALSE
+)
+knitr::kable(distr, digits = 2)
+```
+
+The interquartile range (`p75_value` − `p25_value`) and the P10–P90 range are
+robust measures of spread that are not dominated by a small number of high-cost
+outliers.
+
+### Producing a publication-ready summary
+
+```{r pub-table}
+# Summarise: mean (SD), median [IQR] for each cost measure
+summarise_costs <- function(distr, cohort_id, measures) {
+  d <- subset(
+    distr,
+    cohort_definition_id == cohort_id &
+      analysis_type == "overall" &
+      cost_measure %in% measures
+  )
+
+  do.call(rbind, lapply(split(d, d$cost_measure), function(row) {
+    data.frame(
+      Cost_Measure = row$cost_measure,
+      N = row$count_value,
+      Mean_SD = sprintf("$%.0f ($%.0f)", row$average_value, row$stdev_value),
+      Median_IQR = sprintf(
+        "$%.0f [$%.0f\u2013$%.0f]",
+        row$median_value, row$p25_value, row$p75_value
+      ),
+      P10_P90 = sprintf("$%.0f\u2013$%.0f", row$p10_value, row$p90_value),
+      stringsAsFactors = FALSE
+    )
+  }))
+}
+
+distr_results <- results[[2]]
+pub_table <- summarise_costs(
+  distr     = distr_results,
+  cohort_id = 201L,
+  measures  = c("total_charge", "paid_by_patient")
+)
+knitr::kable(pub_table, row.names = FALSE)
+```
+
+---
+
+## Comparing Two Cohorts
+
+```{r compare-cohorts}
+library(OdysseusCostModule)
+
+# Run both cohorts in a single call
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_v5",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  cohortIds = c(201L, 202L), # T2DM cohort vs matched control
+  window = list(
+    startWith = "start", startOffset = 0L,
+    endWith = "start", endOffset = 365L
+  ),
+  costMeasures = c("total_charge", "paid_by_patient"),
+  which = c("overall", "domain")
+)
+
+metrics <- results[[1]]
+
+# PPPY comparison for total charge
+comparison <- subset(
+  metrics,
+  cost_measure == "total_charge" &
+    analysis_type == "overall"
+)[, c("cohort_definition_id", "count_value", "pppy_value", "pppm_value")]
+
+cat(sprintf(
+  "Case PPPY:    $%.0f\nControl PPPY: $%.0f\nDifference:   $%.0f\n",
+  comparison$pppy_value[comparison$cohort_definition_id == 201L],
+  comparison$pppy_value[comparison$cohort_definition_id == 202L],
+  diff(sort(comparison$pppy_value))
+))
+```
+
+---
+
+## Visualising Cost Distributions
+
+While OdysseusCostModule itself does not depend on ggplot2, the output data frames
+are ready for immediate plotting:
+
+```{r visualise}
+library(ggplot2)
+
+distr <- results[[2]]
+overall_tc <- subset(
+  distr,
+  cost_measure == "total_charge" & analysis_type == "overall"
+)
+overall_tc$cohort <- ifelse(
+  overall_tc$cohort_definition_id == 201L, "T2DM", "Control"
+)
+
+# Boxplot approximation from percentile data
+ggplot(overall_tc, aes(x = cohort, colour = cohort)) +
+  geom_boxplot(aes(
+    lower  = p25_value,
+    middle = median_value,
+    upper  = p75_value,
+    ymin   = p10_value,
+    ymax   = p90_value
+  ), stat = "identity") +
+  scale_y_continuous(labels = scales::dollar) +
+  labs(
+    title    = "One-Year Total Charge Distribution",
+    subtitle = "P10\u2013P90 whiskers; IQR box; median line",
+    y        = "Total charge (USD)",
+    x        = NULL
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(legend.position = "none")
+```
+
+---
+
+## Quiet Mode for Automated Pipelines
+
+When running cost analyses inside Rmarkdown reports, Shiny applications, or
+scheduled jobs, the default progress messages (rule lines, step bullets) are
+distracting. Suppress them with the `quiet` option:
+
+```{r quiet-mode}
+# Suppress all messages for the duration of a block
+old <- options(OdysseusCostModule.quiet = TRUE)
+on.exit(options(old))
+
+results <- runAllCosts(...)
+```
+
+Or scope it with `withr`:
+
+```{r quiet-withr}
+results <- withr::with_options(
+  list(OdysseusCostModule.quiet = TRUE),
+  runAllCosts(...)
+)
+```
+
+### Disabling ANSI colours in log files
+
+In CI/CD systems or log aggregators, ANSI escape codes can corrupt log output.
+Disable them:
+
+```{r no-ansi}
+options(OdysseusCostModule.useAnsi = FALSE)
+```
+
+### Forcing Unicode in Windows terminals
+
+On Windows with a UTF-8 locale, Unicode symbols may not render correctly in some
+terminals. Force plain ASCII fallbacks:
+
+```{r ascii-mode}
+options(OdysseusCostModule.useUnicode = FALSE)
+```
+
+These options can be set permanently in your project `.Rprofile`:
+
+```{r rprofile}
+# .Rprofile
+options(
+  OdysseusCostModule.useAnsi    = FALSE,
+  OdysseusCostModule.useUnicode = FALSE
+)
+```
+
+---
+
+## Summary of All Exported Functions
+
+| Function | Purpose |
+|----------|---------|
+| `runAllCosts()` | Full pipeline: windows → person-time → costs → statistics |
+| `computeOverallCost()` | Event-level costs across all domains |
+| `computeCostByDomain()` | Costs partitioned by clinical domain |
+| `computeCostByConceptSet()` | Costs for records matching concept sets |
+| `computeCostStatistics()` | Distribution statistics for any cost table |
+| `computeDiseaseRelatedCost()` | Encounter-based disease-attributed costs |
+| `buildConceptSetQuery()` | Resolve a single CIRCE concept set to SQL |
+| `buildConceptSetQueries()` | Resolve multiple concept sets (named list → named vector) |
+| `getCostDomains()` | Named list of domain configuration (table names, columns) |
+
+---
+
+## References
+
+Samant, S., et al. (2024). *Measuring disease-related medical costs in claims data.*
+*Journal of Health Economics and Outcomes Research*, 11(1), 45–53.
+
+OHDSI Collaborative. *The Book of OHDSI.* <https://ohdsi.github.io/TheBookOfOhdsi/>
+
+OMOP CDM Documentation. *OMOP Common Data Model v5.4.*
+<https://ohdsi.github.io/CommonDataModel/>
