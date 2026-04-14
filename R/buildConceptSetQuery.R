@@ -108,8 +108,6 @@
 #' @seealso
 #' \code{\link{buildConceptSetQueries}} for batch resolution of multiple
 #'   concept sets,
-#' \code{\link{getCostDomains}} for the domain configuration used in
-#'   cost analyses,
 #' \code{\link[SqlRender]{render}} for SQL parameterisation,
 #' \code{\link[jsonlite]{fromJSON}} for JSON parsing.
 #'

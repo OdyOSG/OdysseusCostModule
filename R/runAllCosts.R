@@ -14,11 +14,17 @@
 #' @param workDatabaseSchema Schema for storing result tables. Defaults to cohortDatabaseSchema.
 #' @param tempEmulationSchema Schema for temp table emulation on database platforms that
 #'                           require it (e.g., Oracle, BigQuery).
-#' @param window List with elements defining the analysis time window:
-#'              - startWith: Either "start" or "end" of cohort
-#'              - startOffset: Days offset from startWith point (can be negative)
-#'              - endWith: Either "start" or "end" of cohort
-#'              - endOffset: Days offset from endWith point (can be negative)
+#' @param window **Deprecated in favour of \code{windows}.**
+#'   A single window specification (a list with \code{startWith},
+#'   \code{startOffset}, \code{endWith}, \code{endOffset}).  Kept for
+#'   backward compatibility; when both \code{window} and \code{windows}
+#'   are supplied, \code{windows} takes precedence.
+#' @param windows A \emph{named} list of window specifications, each a
+#'   list with elements \code{startWith}, \code{startOffset},
+#'   \code{endWith}, \code{endOffset}.
+#'   A single (unnamed) window list is also accepted and automatically
+#'   wrapped.
+#'   Default: \code{NULL} (falls back to \code{window}).
 #' @param costMeasures Character vector of cost measures to compute.
 #'                    Valid options include "total_charge", "total_cost", "total_paid",
 #'                    "paid_by_payer", "paid_by_patient", "paid_patient_copay",
@@ -42,11 +48,16 @@
 #'             - "domain": Cost broken down by domain
 #'             - "conceptSet": Cost associated with specific concept sets
 #' @param domainsToUse (Optional) Character vector of domains to include in domain-level analysis.
-#' @param resultTables Names of temporary tables where results will be stored.
+#' @param conceptSetDomains (Optional) Character vector of domains to search within when
+#'                         computing concept-set costs. \code{NULL} (default) searches all
+#'                         available domains. Valid values are the OMOP CDM domain names
+#'                         (e.g. \code{"Drug"}, \code{"Condition"}).
 #' @param excludeNegativeCosts Logical; if TRUE, filters out negative cost values from analysis.
 #' @param currencyExchangeTable (Future) Table name for currency conversion.
 #' @param targetCurrencyConceptId (Future) Target currency concept ID for conversion.
 #' @param excludeZeroCostPatients Logical; if TRUE, excludes patients with zero costs from the analysis.
+#' @param aggregateResults Logical; if TRUE (default), returns aggregated statistics;
+#'   otherwise returns raw cost rows.
 #' @return A list containing the results data frames from the specified analyses.
 #'
 #' @details
@@ -55,6 +66,10 @@
 #' 2. Computes person-time for normalization
 #' 3. Runs selected analyses (overall, by domain, by concept set)
 #' 4. Computes statistics on the cost results
+#'
+#' Multiple analysis windows can be specified via the \code{windows} parameter.
+#' Each window is identified by its list name and results include a
+#' \code{window_id} column so that you can distinguish between windows.
 #'
 #' The function creates temporary tables during execution and cleans them up before returning.
 #' Cost measures represent different aspects of healthcare costs from the OMOP CDM cost table.
@@ -69,7 +84,7 @@
 #'   password = "postgres"
 #' )
 #'
-#' # Define analysis window (30 days after cohort start)
+#' # Single window (backward compatible)
 #' window <- list(
 #'   startWith = "start",
 #'   startOffset = 0,
@@ -77,13 +92,32 @@
 #'   endOffset = 30
 #' )
 #'
-#' # Run overall and domain-level cost analysis
 #' results <- runAllCosts(
 #'   connectionDetails = connectionDetails,
 #'   cdmDatabaseSchema = "cdm_synpuf",
 #'   cohortDatabaseSchema = "results",
 #'   cohortTable = "cohort",
 #'   window = window,
+#'   costMeasures = c("total_charge", "total_paid"),
+#'   which = c("overall", "domain")
+#' )
+#'
+#' # Multiple windows
+#' windows <- list(
+#'   baseline    = list(startWith = "start", startOffset = -365,
+#'                      endWith   = "start", endOffset   = -1),
+#'   first_year  = list(startWith = "start", startOffset = 0,
+#'                      endWith   = "start", endOffset   = 365),
+#'   full_cohort = list(startWith = "start", startOffset = 0,
+#'                      endWith   = "end",   endOffset   = 0)
+#' )
+#'
+#' results <- runAllCosts(
+#'   connectionDetails = connectionDetails,
+#'   cdmDatabaseSchema = "cdm_synpuf",
+#'   cohortDatabaseSchema = "results",
+#'   cohortTable = "cohort",
+#'   windows = windows,
 #'   costMeasures = c("total_charge", "total_paid"),
 #'   which = c("overall", "domain")
 #' )
@@ -99,16 +133,18 @@ runAllCosts <- function(
     cohortIds = 13,
     workDatabaseSchema = cohortDatabaseSchema,
     tempEmulationSchema = NULL,
-    window,
+    window = NULL,
+    windows = NULL,
     costMeasures = "total_charge",
     conceptSets = NULL,
     which = c("overall", "domain", "conceptSet"),
-    resultTables = c("#c_metrics", "#c_distr"),
     domainsToUse = NULL,
+    conceptSetDomains = NULL,
     excludeNegativeCosts = TRUE,
     currencyExchangeTable = NULL,
     targetCurrencyConceptId = NULL,
-    excludeZeroCostPatients = FALSE) {
+    excludeZeroCostPatients = FALSE,
+    aggregateResults = TRUE) {
   # Input validation
   if (is.null(connection) && is.null(connectionDetails)) {
     stop("Either connection or connectionDetails must be provided")
@@ -120,13 +156,19 @@ runAllCosts <- function(
   stopifnot(is.character(cdmDatabaseSchema), length(cdmDatabaseSchema) == 1)
   stopifnot(is.character(cohortDatabaseSchema), length(cohortDatabaseSchema) == 1)
   stopifnot(is.character(cohortTable), length(cohortTable) == 1)
-  .validateWindow(window)
+
+  # Resolve windows: prefer `windows`, fall back to `window`
+  if (!is.null(windows)) {
+    windowList <- .normalizeWindows(windows)
+  } else if (!is.null(window)) {
+    windowList <- .normalizeWindows(window)
+  } else {
+    stop("Either 'window' or 'windows' must be provided.", call. = FALSE)
+  }
+
   stopifnot(all(costMeasures %in% .validCostMeasures()))
   stopifnot(all(which %in% c("overall", "domain", "conceptSet")))
   stopifnot(is.logical(excludeNegativeCosts), length(excludeNegativeCosts) == 1)
-  tablesList <- map_chr(which,~paste0("cost_results_", substr(.x, 1, 2)))
-  names(tablesList) <- which
-
   if ("conceptSet" %in% which && is.null(conceptSets)) {
     stop("conceptSets must be provided when 'conceptSet' is included in 'which'")
   }
@@ -134,31 +176,46 @@ runAllCosts <- function(
   .ocm_section("Odysseus Cost Module")
   .ocm_step(sprintf("Analyses: %s", paste(which, collapse = ", ")), indent = 1)
   .ocm_step(sprintf("Cost measures: %s", paste(costMeasures, collapse = ", ")), indent = 1)
+  .ocm_step(sprintf("Analysis windows: %s", paste(names(windowList), collapse = ", ")), indent = 1)
 
   # Handle connection
-  shouldDisconnect <- FALSE
   if (!is.null(connectionDetails)) {
-    stopifnot(inherits(connectionDetails, "ConnectionDetails"))
     connection <- DatabaseConnector::connect(connectionDetails)
-    on.exit(DatabaseConnector::disconnect(connection))
-  } else {
-    stopifnot(inherits(connection, "DatabaseConnectorConnection"))
+    on.exit(DatabaseConnector::disconnect(connection), add = TRUE)
   }
+
+  on.exit(
+    .dropTempTables(
+      connection = connection,
+      tablesToDrop = c(
+        "#cost_aw_tmp",
+        "#person_time_tmp",
+        "#overall_cost_tmp",
+        "#result_cost_metrics_tmp",
+        "#cost_dist_tmp"
+      ),
+      tempEmulationSchema = tempEmulationSchema
+    ),
+    add = TRUE,
+    after = FALSE
+  )
 
   tryCatch(
     {
-      # Create analysis windows
+      # Create analysis windows for all windows
       .ocm_step("Creating analysis windows", indent = 1)
-      .createAnalysisWindows(
-        connection = connection,
-        cdmDatabaseSchema = cdmDatabaseSchema,
-        cohortDatabaseSchema = cohortDatabaseSchema,
-        cohortTable = cohortTable,
-        cohortIds = cohortIds,
-        window = window,
-        tempEmulationSchema = tempEmulationSchema
-
-      )
+      for (wName in names(windowList)) {
+        .createAnalysisWindows(
+          connection = connection,
+          cdmDatabaseSchema = cdmDatabaseSchema,
+          cohortDatabaseSchema = cohortDatabaseSchema,
+          cohortTable = cohortTable,
+          cohortIds = cohortIds,
+          window = windowList[[wName]],
+          windowId = wName,
+          tempEmulationSchema = tempEmulationSchema
+        )
+      }
 
       # Compute person-time for normalization
       .ocm_step("Computing person-time denominators", indent = 1)
@@ -176,9 +233,7 @@ runAllCosts <- function(
           workDatabaseSchema = workDatabaseSchema,
           tempEmulationSchema = tempEmulationSchema,
           costMeasures = costMeasures,
-          excludeNegativeCosts = TRUE,
-          sourceTable = tablesList[["overall"]],
-          excludeZeroCostPatients = excludeZeroCostPatients
+          excludeNegativeCosts = excludeNegativeCosts
         )
       }
       # Domain cost
@@ -190,7 +245,6 @@ runAllCosts <- function(
           tempEmulationSchema = tempEmulationSchema,
           costMeasures = costMeasures,
           excludeNegativeCosts = excludeNegativeCosts,
-          sourceTable = tablesList[["domain"]],
           domainsToUse = domainsToUse
         )
       }
@@ -204,7 +258,7 @@ runAllCosts <- function(
           conceptSets = conceptSets,
           costMeasures = costMeasures,
           excludeNegativeCosts = excludeNegativeCosts,
-          sourceTable = tablesList[["conceptSet"]]
+          domainsToUse = conceptSetDomains
         )
       }
     },
@@ -212,41 +266,83 @@ runAllCosts <- function(
       stop("Error during CostModule computation: ", e$message)
     }
   )
-  invisible(lapply(tablesList, function(x) {
+
+  # ---- zero-cost exclusion (after all tiers, before stats) -----------------
+  if (excludeZeroCostPatients) {
+    .ocm_step("Removing zero-cost patients and zero-cost events", indent = 1)
+    DatabaseConnector::renderTranslateExecuteSql(
+      connection = connection,
+      sql = "
+      -- Patients whose TOTAL cost across ALL events/tiers is zero
+      SELECT cohort_definition_id, window_id, subject_id
+      INTO #zero_cost_pts
+      FROM #overall_cost_tmp
+      GROUP BY cohort_definition_id, window_id, subject_id
+      HAVING SUM(cost_value) = 0;
+
+      -- Remove their rows from cost results
+      DELETE FROM #overall_cost_tmp
+      WHERE EXISTS (
+        SELECT 1 FROM #zero_cost_pts z
+        WHERE z.cohort_definition_id = #overall_cost_tmp.cohort_definition_id
+          AND z.window_id = #overall_cost_tmp.window_id
+          AND z.subject_id = #overall_cost_tmp.subject_id
+      );
+
+      DROP TABLE #zero_cost_pts;
+
+      -- Remove individual zero-cost event rows
+      DELETE FROM #overall_cost_tmp WHERE cost_value = 0;",
+      tempEmulationSchema = tempEmulationSchema
+    )
+  }
+
+  if (!aggregateResults) {
+    .ocm_message("Returning raw cost rows")
+    results <- list(
+      rawResults = DatabaseConnector::renderTranslateQuerySql(
+        connection,
+        sql = "SELECT * FROM #overall_cost_tmp;",
+        tempEmulationSchema = tempEmulationSchema
+      )
+    )
+    colnames(results$rawResults) <- tolower(colnames(results$rawResults))
+  } else {
+    .ocm_message("Computing cost metrics and statistics")
     computeCostStatistics(
       connection = connection,
       workDatabaseSchema = workDatabaseSchema,
-      tempEmulationSchema = tempEmulationSchema,
-      sourceTable = x,
-      resultTables = resultTables
+      tempEmulationSchema = tempEmulationSchema
     )
-  }))
+    results <- setNames(
+      lapply(c("#result_cost_metrics_tmp", "#cost_dist_tmp"), function(tbl) {
+        df <- DatabaseConnector::renderTranslateQuerySql(
+          connection,
+          sql = "SELECT * FROM @table;",
+          table = tbl,
+          tempEmulationSchema = tempEmulationSchema
+        )
+        colnames(df) <- tolower(colnames(df))
+        df
+      }),
+      c("costMetrics", "costDistribution")
+    )
+  }
 
-  results <- lapply(
-    resultTables,
-    function(x) {
-      df <- DatabaseConnector::renderTranslateQuerySql(
-        connection,
-        sql = sprintf("SELECT * FROM #%s;", x),
-        tempEmulationSchema = tempEmulationSchema
-      )
-      colnames(df) <- tolower(colnames(df))
-      df
+  # ---- enrich results with window range info -------------------------------
+  windowInfo <- data.frame(
+    window_id     = names(windowList),
+    start_with    = vapply(windowList, `[[`, character(1), "startWith"),
+    start_offset  = vapply(windowList, `[[`, numeric(1),  "startOffset"),
+    end_with      = vapply(windowList, `[[`, character(1), "endWith"),
+    end_offset    = vapply(windowList, `[[`, numeric(1),  "endOffset"),
+    stringsAsFactors = FALSE
+  )
+  for (nm in names(results)) {
+    if (is.data.frame(results[[nm]]) && "window_id" %in% colnames(results[[nm]])) {
+      results[[nm]] <- merge(results[[nm]], windowInfo, by = "window_id", sort = FALSE)
     }
-  )
-
-
-
-  # Clean up temp tables
-  .dropTempTables(
-    connection,
-    tablesToDrop = c(
-      unlist(resultTables),
-      unlist(tablesList)
-    ),
-    tempEmulationSchema = tempEmulationSchema,
-    sessionPrefix = sessionPrefix
-  )
+  }
 
   .ocm_done("Odysseus Cost Module computation complete")
 

@@ -46,22 +46,54 @@
 as_mapper <- function(.f) {
   if (inherits(.f, "formula")) {
     .formula <- .f
-    .f <- function(...) {
+    fn <- function(...) {
       dots <- list(...)
       local_env <- new.env(parent = environment(.formula))
-
-      for (i in seq_along(dots)) {
-        assign(paste0("..", i), dots[[i]], envir = local_env)
-      }
 
       if (length(dots) >= 1) assign(".x", dots[[1]], envir = local_env)
       if (length(dots) >= 2) assign(".y", dots[[2]], envir = local_env)
       if (length(dots) >= 3) assign(".z", dots[[3]], envir = local_env)
 
-      eval(.formula[[2]], envir = local_env)
+      # Replace ..1, ..2, etc. with .x, .y, .z or .__i__ placeholders
+      expr <- .formula[[2]]
+      expr <- replace_dotdot(expr, dots, local_env)
+
+      eval(expr, envir = local_env)
     }
+    return(fn)
+  } else if (is.character(.f) || is.numeric(.f)) {
+    # String/numeric extractors: pluck shorthand (like purrr)
+    .key <- .f
+    extractor <- function(.x, ...) pluck(.x, .key)
+    return(extractor)
   }
   .f
+}
+
+#' Replace ..1, ..2, etc. in a Formula Expression
+#'
+#' @param expr An R expression (language object) to process.
+#' @param dots A list of arguments passed to the formula function, used to determine how many ..i placeholders to replace.
+#' @param env An environment where the ..i placeholders will be assigned their corresponding values from dots.
+#'
+#' @returns The modified expression with ..1, ..2, etc. replaced by .x, .y, .z or unique placeholders.
+#' @noRd
+replace_dotdot <- function(expr, dots, env) {
+  if (is.symbol(expr)) {
+    nm <- as.character(expr)
+    if (grepl("^\\.\\.[0-9]+$", nm)) {
+      idx <- as.integer(sub("^\\.\\.", "", nm))
+      placeholder <- paste0("..__", idx, "__")
+      assign(placeholder, dots[[idx]], envir = env)
+      return(as.symbol(placeholder))
+    }
+    return(expr)
+  }
+  if (is.call(expr)) {
+    expr[] <- lapply(expr, replace_dotdot, dots = dots, env = env)
+    return(expr)
+  }
+  expr
 }
 
 
@@ -353,7 +385,11 @@ map2_dfc <- function(.x, .y, .f, ...) {
 #' @keywords internal
 pmap <- function(.l, .f, ...) {
   .f <- as_mapper(.f)
-  do.call(mapply, c(FUN = .f, .l, MoreArgs = list(...), SIMPLIFY = FALSE))
+  n <- length(.l[[1]])
+  lapply(seq_len(n), function(i) {
+    args <- lapply(.l, `[[`, i)
+    do.call(.f, c(args, list(...)))
+  })
 }
 
 #' @rdname pmap
@@ -561,6 +597,16 @@ imap_dfr <- function(.x, .f, ...) {
   do.call(rbind, lapply(result_list, as.data.frame))
 }
 
+#' @rdname imap
+#' @return Invisibly returns \code{.x} (called for side effects).
+#' @keywords internal
+iwalk <- function(.x, .f, ...) {
+  .f <- as_mapper(.f)
+  idx <- if (is.null(names(.x))) seq_along(.x) else names(.x)
+  mapply(.f, .x, idx, MoreArgs = list(...), SIMPLIFY = FALSE)
+  invisible(.x)
+}
+
 
 #' Extract an Element from a Nested Structure
 #'
@@ -663,3 +709,4 @@ pluck <- function(.x, ..., .default = NULL) {
 
   result
 }
+

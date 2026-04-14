@@ -17,22 +17,13 @@
 #'   This value is substituted for the
 #'   \code{@@vocabulary_database_schema} token present in the queries
 #'   via \code{\link[SqlRender]{render}}.
-#' @param tempTableName Character string.
-#'   Name of the temporary table to create.
-#'   Defaults to \code{"#concept_sets"}.
-#'   Must start with \code{"#"} on SQL Server; on other platforms the
-#'   leading \code{"#"} is handled by
-#'   \code{\link[DatabaseConnector]{renderTranslateExecuteSql}}.
 #' @param tempEmulationSchema Character string or \code{NULL} (default).
 #'   Schema used for temporary-table emulation on platforms that do not
 #'   natively support temp tables (e.g., Oracle, BigQuery).
 #'   Passed through to
 #'   \code{\link[DatabaseConnector]{renderTranslateExecuteSql}}.
 #'
-#' @return Invisibly returns the name of the created temporary table
-#'   (\code{tempTableName}).
-#'   Called primarily for its side effect of creating the table in the
-#'   database.
+#' @return Invisibly returns NULL. The function's side effect is the creation of a temporary table named
 #'
 #' @details
 #' The function performs the following steps:
@@ -96,12 +87,11 @@
 #' createConceptSetTempTable(
 #'   connection                = conn,
 #'   csQueries                 = csQueries,
-#'   vocabularyDatabaseSchema  = "cdm_v5",
-#'   tempTableName             = "#concept_sets"
+#'   vocabularyDatabaseSchema  = "cdm_v5"
 #' )
 #'
 #' # Query the resulting table
-#' result <- querySql(conn, "SELECT * FROM #concept_sets;")
+#' result <- querySql(conn, "SELECT * FROM "#temp_cs_table";")
 #' head(result)
 #'
 #' disconnect(conn)
@@ -112,7 +102,6 @@ createConceptSetTempTable <- function(
     connection,
     csQueries,
     vocabularyDatabaseSchema,
-    tempTableName = "#concept_sets",
     tempEmulationSchema = NULL) {
 
   # --- Input validation --------------------------------------------------
@@ -129,12 +118,6 @@ createConceptSetTempTable <- function(
     stop("`vocabularyDatabaseSchema` must be a single non-empty character string.", call. = FALSE)
   }
 
-  if (!is.character(tempTableName) ||
-      length(tempTableName) != 1L ||
-      is.na(tempTableName) ||
-      nchar(trimws(tempTableName)) == 0L) {
-    stop("`tempTableName` must be a single non-empty character string.", call. = FALSE)
-  }
   # --- Build the UNION ALL query -----------------------------------------
 
   unionSql <- paste(csQueries, collapse = "\nUNION ALL\n")
@@ -143,7 +126,7 @@ createConceptSetTempTable <- function(
   createSql <- sprintf(
     "IF OBJECT_ID('tempdb..%s', 'U') IS NOT NULL DROP TABLE %s;
     \nSELECT * INTO %s FROM (\n%s\n) all_concept_sets;",
-    tempTableName, tempTableName, tempTableName, unionSql
+    "#temp_cs_table", "#temp_cs_table", "#temp_cs_table", unionSql
   )
 
   # --- Execute ------------------------------------------------------------
@@ -152,34 +135,15 @@ createConceptSetTempTable <- function(
     connection            = connection,
     sql                   = createSql,
     vocabulary_database_schema = vocabularyDatabaseSchema,
-    tempEmulationSchema   = tempEmulationSchema
+    tempEmulationSchema   = tempEmulationSchema,
+    warnOnMissingParameters = FALSE
   )
 
-  # --- Create index -------------------------------------------------------
-
-  indexSql <- sprintf(
-    "CREATE INDEX idx_cs_temp ON %s (cs_name, concept_id);",
-    tempTableName
-  )
-
-  tryCatch(
-    DatabaseConnector::renderTranslateExecuteSql(
-      connection          = connection,
-      sql                 = indexSql,
-      tempEmulationSchema = tempEmulationSchema
-    ),
-    error = function(e) {
-      warning(
-        sprintf("Could not create index on %s: %s", tempTableName, e$message),
-        call. = FALSE
-      )
-    }
-  )
 
   .ocm_done(
     sprintf(
       "Created %s with %d concept set(s): %s",
-      tempTableName,
+      "#temp_cs_table",
       length(csQueries),
       paste(names(csQueries), collapse = ", ")
     )

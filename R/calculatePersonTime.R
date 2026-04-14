@@ -17,8 +17,6 @@
     sqlFilename = "CalculatePersonTime.sql",
     packageName = "OdysseusCostModule",
     dbms = attr(connection, "dbms"),
-    person_time = "#per_time",
-    analysis_window = "#an_window",
     tempEmulationSchema = tempEmulationSchema
   )
   DatabaseConnector::executeSql(connection, sql)

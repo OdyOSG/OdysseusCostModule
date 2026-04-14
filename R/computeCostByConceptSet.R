@@ -64,6 +64,17 @@
 #' @param excludeNegativeCosts Logical.
 #'   If \code{TRUE} (default), rows with negative cost values are excluded
 #'   from the aggregation.
+#' @param domainsToUse Character vector of OMOP CDM domain names to
+#'   include in the analysis, or \code{NULL} (default) to iterate over all
+#'   domains in the OMOP CDM model: \code{"Condition"},
+#'   \code{"Drug"}, \code{"Procedure"}, \code{"Device"},
+#'   \code{"Measurement"}, \code{"Observation"}, \code{"Visit"}.
+#'   Supplying a subset reduces the number of SQL iterations and focuses
+#'   the cost attribution on clinically relevant domains.
+#' @param sessionPrefix Character string.
+#'   Prefix appended to internal temporary table names used by this function
+#'   (for example \code{#<sessionPrefix>concept_sets}).
+#'   Defaults to \code{""}.
 #'
 #' @return Called for its side effect.
 #'   The function creates (or replaces) the table specified by
@@ -82,8 +93,8 @@
 #'     Empty queries are silently dropped; an error is raised if all
 #'     queries are empty.
 #'   \item \strong{Domain \eqn{\times}{x} measure \eqn{\times}{x}
-#'     concept-set iteration} — For every combination of OMOP CDM domain
-#'     (as returned by \code{\link{getCostDomains}}), cost measure in
+#'     concept-set iteration} — For every combination of OMOP CDM domain,
+#'     cost measure in
 #'     \code{costMeasures}, and concept-set name, the parameterised SQL
 #'     template \file{ComputeCostByConceptSet.sql} is rendered, translated
 #'     for the target DBMS, and executed.
@@ -133,8 +144,6 @@
 #' }
 #'
 #' @seealso
-#' \code{\link{getCostDomains}} for the domain configuration used
-#'   internally,
 #' \code{\link{buildConceptSetQueries}} (and
 #'   \code{\link{buildConceptSetQuery}}) for concept-set SQL generation,
 #' \code{\link{createConceptSetTempTable}} for materialising concept sets,
@@ -191,12 +200,26 @@ computeCostByConceptSet <- function(
     conceptSets,
     costMeasures = "total_charge",
     sourceTable = "#cost_by_concept_set",
-    excludeNegativeCosts = TRUE) {
+  excludeNegativeCosts = TRUE,
+  domainsToUse = NULL,
+  sessionPrefix = "") {
   .ocm_section("Concept Set Costs")
   # --- Validate concept sets ----------------------------------------------
   if (is.null(conceptSets) || length(conceptSets) == 0) {
     stop("conceptSets must be provided and contain at least one concept set",
          call. = FALSE)
+  }
+  # --- Validate domainsToUse ----------------------------------------------
+  allDomains <- getCostDomains()
+  if (!is.null(domainsToUse)) {
+    bad <- setdiff(domainsToUse, names(allDomains))
+    if (length(bad)) {
+      stop(sprintf(
+        "domainsToUse contains invalid domain(s): %s.\nValid: %s",
+        paste(bad, collapse = ", "),
+        paste(names(allDomains), collapse = ", ")
+      ), call. = FALSE)
+    }
   }
   # --- Build & materialise concept-set SQL --------------------------------
   csQueries <- buildConceptSetQueries(
@@ -210,13 +233,12 @@ computeCostByConceptSet <- function(
     stop("All concept sets resolved to empty queries", call. = FALSE)
   }
 
-  conceptSetTempTable <- paste0("#", sessionPrefix, "concept_sets")
+  conceptSetTempTable <- "#temp_cs_table"
 
   createConceptSetTempTable(
     connection               = connection,
     csQueries                = csQueries,
     vocabularyDatabaseSchema = cdmDatabaseSchema,
-    tempTableName            = conceptSetTempTable,
     tempEmulationSchema      = tempEmulationSchema
   )
 
@@ -241,6 +263,9 @@ computeCostByConceptSet <- function(
   # --- Iterate: domain x measure x concept set ----------------------------
 
   domains     <- getCostDomains()
+  if (!is.null(domainsToUse)) {
+    domains <- domains[names(domains) %in% domainsToUse]
+  }
   csNames     <- names(csQueries)
   nTotal      <- length(domains) * length(costMeasures) * length(csNames)
   nProcessed  <- 0L
@@ -261,20 +286,14 @@ computeCostByConceptSet <- function(
           packageName           = "OdysseusCostModule",
           dbms                  = attr(connection, "dbms"),
           cdm_database_schema   = cdmDatabaseSchema,
-          work_database_schema  = workDatabaseSchema,
-          temp_cs_table         = conceptSetTempTable,
-          domain_name           = domain,
-          cost_by_concept_set   = sourceTable,
           domain_id             = domain,
           domain_table          = domainCfg$table,
           domain_date_column    = domainCfg$dateColumn,
           domain_id_column      = domainCfg$idColumn,
           domain_concept_column = .getDomainConceptColumn(domain),
           cost_measure          = measure,
-          analysis_window       = "#an_window",
           exclude_negative      = if (excludeNegativeCosts) "TRUE" else "FALSE",
-          tempEmulationSchema   = tempEmulationSchema,
-          cpi_adjustment        = "FALSE"
+          tempEmulationSchema   = tempEmulationSchema
         )
 
         DatabaseConnector::executeSql(connection, sql)

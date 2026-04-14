@@ -8,7 +8,6 @@ createConceptSetTempTable(
   connection,
   csQueries,
   vocabularyDatabaseSchema,
-  tempTableName = "#concept_sets",
   tempEmulationSchema = NULL
 )
 }
@@ -28,13 +27,6 @@ This value is substituted for the
 \code{@vocabulary_database_schema} token present in the queries
 via \code{\link[SqlRender]{render}}.}
 
-\item{tempTableName}{Character string.
-Name of the temporary table to create.
-Defaults to \code{"#concept_sets"}.
-Must start with \code{"#"} on SQL Server; on other platforms the
-leading \code{"#"} is handled by
-\code{\link[DatabaseConnector]{renderTranslateExecuteSql}}.}
-
 \item{tempEmulationSchema}{Character string or \code{NULL} (default).
 Schema used for temporary-table emulation on platforms that do not
 natively support temp tables (e.g., Oracle, BigQuery).
@@ -42,10 +34,7 @@ Passed through to
 \code{\link[DatabaseConnector]{renderTranslateExecuteSql}}.}
 }
 \value{
-Invisibly returns the name of the created temporary table
-(\code{tempTableName}).
-Called primarily for its side effect of creating the table in the
-database.
+Invisibly returns NULL. The function's side effect is the creation of a temporary table named
 }
 \description{
 Takes the output of \code{\link{buildConceptSetQueries}} — a named
@@ -111,12 +100,11 @@ csQueries <- buildConceptSetQueries(csList,
 createConceptSetTempTable(
   connection                = conn,
   csQueries                 = csQueries,
-  vocabularyDatabaseSchema  = "cdm_v5",
-  tempTableName             = "#concept_sets"
+  vocabularyDatabaseSchema  = "cdm_v5"
 )
 
 # Query the resulting table
-result <- querySql(conn, "SELECT * FROM #concept_sets;")
+result <- querySql(conn, "SELECT * FROM "#temp_cs_table";")
 head(result)
 
 disconnect(conn)

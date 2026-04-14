@@ -13,19 +13,6 @@
 #'                     Valid options are defined by `.validCostMeasures()` (e.g., "total_charge", "total_cost", "paid_by_payer").
 #'                     Default is "total_charge".
 #' @param excludeNegativeCosts Logical flag indicating whether to exclude negative cost values (default: TRUE)
-#' @param sourceTable Name of the table where the overall cost results will be stored (default: "#overall_cost")
-#' @param excludeZeroCostPatients Logical flag indicating whether to exclude patients whose total
-#'                                cost for the entire analysis window sums to zero (default: FALSE).
-#' @param outlierMethod Method used for handling outliers based on person-level total cost.
-#'                      Options are "none" or "person_total_quantile" (default: "none").
-#' @param outlierUpperQuantile If `outlierMethod` is 'person_total_quantile', the upper percentile
-#'                             to use as the threshold for trimming or winsorizing (default: 0.995).
-#' @param outlierMinPersons Minimum number of persons required in a stratum (cohort + cost measure)
-#'                          to perform quantile-based outlier trimming (default: 100).
-#' @param winsorizeInsteadOfDelete Logical. If TRUE and trimming is performed, costs above the quantile
-#'                                 are capped at the threshold value (winsorization). If FALSE, all
-#'                                 cost records for the outlier person/stratum are deleted (default: FALSE).
-#'
 #' @return Invisible NULL. Results are written to the specified `sourceTable` in the `workDatabaseSchema`.
 #'
 #' @details
@@ -50,16 +37,13 @@
 #'   costMeasures = "total_charge"
 #' )
 #'
-#' # Compute total cost, exclude zero-cost patients, and winsorize outliers at 99th percentile
+#' # Compute total cost without excluding negative costs
 #' computeOverallCost(
 #'   connection = connection,
 #'   cdmDatabaseSchema = "cdm_schema",
 #'   workDatabaseSchema = "work_schema",
 #'   costMeasures = "total_cost",
-#'   excludeZeroCostPatients = TRUE,
-#'   outlierMethod = "person_total_quantile",
-#'   outlierUpperQuantile = 0.99,
-#'   winsorizeInsteadOfDelete = TRUE
+#'   excludeNegativeCosts = FALSE
 #' )
 #' }
 #'
@@ -73,25 +57,13 @@ computeOverallCost <- function(
     workDatabaseSchema,
     tempEmulationSchema = NULL,
     costMeasures = "total_charge",
-    excludeNegativeCosts = TRUE,
-    sourceTable = "#overall_cost",
-    excludeZeroCostPatients = FALSE,
-    outlierMethod = c("none", "person_total_quantile"),
-    outlierUpperQuantile = 0.995,
-    outlierMinPersons = 100,
-    winsorizeInsteadOfDelete = FALSE) {
-  outlierMethod <- match.arg(outlierMethod)
-
+    excludeNegativeCosts = TRUE) {
   # Input validation
   stopifnot(inherits(connection, "DatabaseConnectorConnection"))
   stopifnot(is.character(cdmDatabaseSchema), length(cdmDatabaseSchema) == 1)
   stopifnot(is.character(workDatabaseSchema), length(workDatabaseSchema) == 1)
   stopifnot(all(costMeasures %in% .validCostMeasures()))
   stopifnot(is.logical(excludeNegativeCosts), length(excludeNegativeCosts) == 1)
-  stopifnot(is.numeric(outlierUpperQuantile), outlierUpperQuantile >= 0.5, outlierUpperQuantile <= 1)
-  stopifnot(is.numeric(outlierMinPersons), outlierMinPersons >= 1)
-  stopifnot(is.logical(winsorizeInsteadOfDelete), length(winsorizeInsteadOfDelete) == 1)
-
   .ocm_section("Overall Costs")
 
   domains <- getCostDomains()
@@ -106,7 +78,6 @@ computeOverallCost <- function(
         packageName = "OdysseusCostModule",
         dbms = attr(connection, "dbms"),
         cdm_database_schema = cdmDatabaseSchema,
-        work_database_schema = workDatabaseSchema,
         domain_id = domain,
         domain_table = domains[[domain]]$table,
         domain_date_column = domains[[domain]]$dateColumn,
@@ -114,54 +85,10 @@ computeOverallCost <- function(
         cost_measure = measure,
         exclude_negative = if (excludeNegativeCosts) "TRUE" else "FALSE",
         tempEmulationSchema = tempEmulationSchema,
-        overall_cost = sourceTable,
-        analysis_window = "#an_window",
-        cpi_adjustment = "FALSE",
         warnOnMissingParameters = FALSE
       )
       DatabaseConnector::executeSql(connection, sql)
     }
-  }
-
-  # 2) Exclude zero-cost patients (if desired)
-  if (excludeZeroCostPatients) {
-    .ocm_step("Removing zero-cost patients from the analysis window", indent = 1)
-    DatabaseConnector::renderTranslateExecuteSql(
-      connection = connection,
-      sql = "
-      DELETE FROM @analysis_window
-      WHERE EXISTS (
-        SELECT 1
-        FROM @overall_cost oc
-        WHERE oc.cohort_definition_id = #@analysis_window.cohort_definition_id
-          AND oc.subject_id = #@analysis_window.person_id
-          AND oc.cost_value = 0
-      );",
-      work_database_schema = workDatabaseSchema,
-      overall_cost = sourceTable,
-      analysis_window = "#an_window"
-    )
-  }
-
-  # 3) Outlier trimming (post-processing on @overall_cost)
-  if (outlierMethod == "person_total_quantile") {
-    .ocm_step(
-      sprintf(
-        "Applying outlier handling at quantile %.3f (%s)",
-        outlierUpperQuantile,
-        if (winsorizeInsteadOfDelete) "winsorize" else "delete"
-      ),
-      indent = 1
-    )
-    .trimPersonTotalQuantile(
-      connection = connection,
-      workDatabaseSchema = workDatabaseSchema,
-      overallCostTable = sourceTable,
-      outlierUpperQuantile = outlierUpperQuantile,
-      outlierMinPersons = outlierMinPersons,
-      winsorizeInsteadOfDelete = winsorizeInsteadOfDelete,
-      tempEmulationSchema = tempEmulationSchema
-    )
   }
 
   .ocm_done("Overall cost computation complete")

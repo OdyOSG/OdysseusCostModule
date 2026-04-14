@@ -1,21 +1,24 @@
 -- Create analysis windows with observation period clipping
 
-CREATE TABLE IF NOT EXISTS @analysis_window (
+CREATE TABLE IF NOT EXISTS #cost_aw_tmp (
   person_id BIGINT,
   cohort_definition_id BIGINT,
+  window_id VARCHAR(255),
   window_start_date DATETIME,
   window_end_date DATETIME
 );
 
-INSERT INTO @analysis_window (
+INSERT INTO #cost_aw_tmp (
   person_id,
   cohort_definition_id,
+  window_id,
   window_start_date,
   window_end_date
 )
 SELECT
   c.subject_id AS person_id,
   c.cohort_definition_id,
+  '@window_id' AS window_id,
   CASE
     WHEN op.observation_period_start_date >
       DATEADD(day, @start_offset,

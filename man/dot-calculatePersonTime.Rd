@@ -4,19 +4,13 @@
 \alias{.calculatePersonTime}
 \title{Calculate Person-Time for Normalization (Internal)}
 \usage{
-.calculatePersonTime(
-  connection,
-  tempEmulationSchema = NULL,
-  sessionPrefix = ""
-)
+.calculatePersonTime(connection, tempEmulationSchema = NULL)
 }
 \arguments{
 \item{connection}{A DatabaseConnector connection object to the database containing the CDM data}
 
 \item{tempEmulationSchema}{A schema where temporary tables can be created in platforms that do not
 support native temporary tables (e.g., Oracle, BigQuery). Default: NULL}
-
-\item{sessionPrefix}{A prefix to add to temporary table names to avoid collisions. Default: ''}
 }
 \value{
 Nothing is returned, but creates/updates the appropriate tables in the database

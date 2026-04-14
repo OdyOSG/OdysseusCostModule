@@ -3,7 +3,7 @@
 #' Creates temporary tables with analysis windows based on the provided cohorts
 #' and time window specifications.
 #'
-#' @param connection       A DatabaseConnector connection object.
+#' @param connection               A DatabaseConnector connection object.
 #' @param cdmDatabaseSchema        Schema name where the CDM data resides. Requires read permissions.
 #' @param cohortDatabaseSchema     Schema name where the cohort data resides. Requires read permissions.
 #' @param tempEmulationSchema      Some database platforms require a schema for temporary tables.
@@ -15,6 +15,8 @@
 #'                                 - startOffset: Days to add/subtract from startWith date
 #'                                 - endWith: Event to use as window end (e.g., 'cohort_end_date')
 #'                                 - endOffset: Days to add/subtract from endWith date
+#' @param windowId                 Character scalar. Identifier for this analysis window.
+#'                                 Defaults to \code{"default"}.
 #'
 #' @return Nothing is returned but creates the #analysis_window temp table in the database
 #'
@@ -26,7 +28,8 @@
     tempEmulationSchema = NULL,
     cohortTable,
     cohortIds,
-    window
+    window,
+    windowId = "default"
     ) {
   # Render SQL to create analysis windows
   sql <- SqlRender::loadRenderTranslateSql(
@@ -40,11 +43,10 @@
     start_offset = window$startOffset,
     end_with = window$endWith,
     end_offset = window$endOffset,
-    analysis_window = "#an_window",
+    window_id = windowId,
     tempEmulationSchema = tempEmulationSchema,
     target_ids = paste(cohortIds, collapse = ", ")
   )
-
   DatabaseConnector::executeSql(connection, sql)
-  .ocm_done("Analysis windows created", indent = 2)
+  .ocm_done(sprintf("Analysis window '%s' created", windowId), indent = 2)
 }

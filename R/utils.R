@@ -402,12 +402,6 @@
 #'
 #' @param connection A \code{\link[DatabaseConnector]{connect}} database
 #'   connection object.
-#' @param sessionPrefix Character string.
-#'   A prefix used to construct the names of common utility temporary
-#'   tables.
-#'   The function will attempt to drop
-#'   \code{#<sessionPrefix>aw} and
-#'   \code{#<sessionPrefix>person_time}.
 #' @param tablesToDrop Character vector of temporary table names to drop.
 #'   Names should include the leading \code{#} if they are true temporary
 #'   tables.
@@ -434,10 +428,10 @@
 #'   \code{\link[DatabaseConnector]{renderTranslateExecuteSql}}
 #'
 #' @keywords internal
-.dropTempTables <- function(connection, sessionPrefix, tablesToDrop, tempEmulationSchema = NULL) {
+.dropTempTables <- function(connection, tablesToDrop, tempEmulationSchema = NULL) {
   tables <- c(
-    paste0("#", paste0(sessionPrefix, "aw")),
-    paste0("#", paste0(sessionPrefix, "person_time"))
+    "#cost_aw_tmp",
+    "#person_time_tmp"
   ) |> union(tablesToDrop)
 
 
@@ -494,6 +488,7 @@
 #' @seealso \code{.getDomainConceptColumn()}
 #'
 #' @keywords internal
+#' @noRd
 getCostDomains <- function() {
   list(
     Condition = list(
@@ -693,6 +688,57 @@ getCostDomains <- function() {
   }
 
   invisible(TRUE)
+}
+
+
+#' Normalise Window(s) to a Named List
+#'
+#' Accepts either a single analysis-window list or a list of windows and
+#' returns a named list of validated windows.  When a single window is given
+#' it is wrapped in a one-element list with the name \code{"default"}.
+#'
+#' @param windows A single window list (with elements \code{startWith},
+#'   \code{startOffset}, \code{endWith}, \code{endOffset}) **or** a list
+#'   of such window lists.
+#'
+#' @return A named list of validated window lists.
+#'
+#' @keywords internal
+#' @noRd
+.normalizeWindows <- function(windows) {
+  # Single window: a list with the 4 known elements
+  if (is.list(windows) && all(c("startWith", "startOffset", "endWith", "endOffset") %in% names(windows))) {
+    .validateWindow(windows)
+    return(list(default = windows))
+  }
+
+  # Multiple windows: must be a list of lists
+
+  if (!is.list(windows) || length(windows) == 0L) {
+    stop("`windows` must be a non-empty list of window specifications.", call. = FALSE)
+  }
+
+  # Assign default names if missing
+  if (is.null(names(windows))) {
+    names(windows) <- paste0("window_", seq_along(windows))
+  } else {
+    unnamed <- names(windows) == ""
+    if (any(unnamed)) {
+      names(windows)[unnamed] <- paste0("window_", which(unnamed))
+    }
+  }
+
+  # Validate each window
+  for (nm in names(windows)) {
+    tryCatch(
+      .validateWindow(windows[[nm]]),
+      error = function(e) {
+        stop(sprintf("Window '%s': %s", nm, conditionMessage(e)), call. = FALSE)
+      }
+    )
+  }
+
+  windows
 }
 
 

@@ -4,9 +4,9 @@
 \name{OdysseusCostModule-package}
 \alias{OdysseusCostModule}
 \alias{OdysseusCostModule-package}
-\title{OdysseusCostModule: Healthcare Cost Analysis Module for OMOP CDM Cohorts}
+\title{OdysseusCostModule: Healthcare Cost Analysis Module for Common Data Model}
 \description{
-Computes healthcare cost metrics for cohorts stored in observational databases that conform to the "OMOP" Common Data Model (CDM). Provides functions to calculate overall, domain-level, and concept-set-level costs across configurable analysis windows, including per-person-per-year (PPPY) and per-person-per-month (PPPM) normalised estimates, distributional statistics, and encounter-based disease-attributed costs following the methodology of Samant et al. (2024). Concept set expressions in CIRCE format are resolved to SQL in pure R without requiring Java or CirceR. Supports PostgreSQL, Microsoft SQL Server, Oracle, Google BigQuery, and any other backend compatible with the 'DatabaseConnector' package.
+Computes healthcare cost metrics for cohorts stored in observational databases that conform to the Observational Medical Outcomes Partnership Common Data Model. Provides functions to calculate overall, domain-level, and concept-set-level costs across configurable analysis windows, including per-person-per-year and per-person-per-month normalised estimates, and distributional statistics. Supports backends compatible with the 'DatabaseConnector' package.
 }
 \author{
 \strong{Maintainer}: Alexander Alexeyuk \email{AlexanderAlexeyuk@gmail.com}

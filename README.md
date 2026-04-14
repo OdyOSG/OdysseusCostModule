@@ -1,213 +1,289 @@
-<!-- README.md is generated from README.Rmd. Please edit that file -->
-
-
-
 # OdysseusCostModule
 
-<!-- badges: start -->
-[![Lifecycle: experimental](https://img.shields.io/badge/lifecycle-experimental-orange.svg)](https://lifecycle.r-lib.org/articles/stages.html#experimental)
-[![R CMD check](https://github.com/OdysseusAnalytics/OdysseusCostModule/actions/workflows/R-CMD-check.yaml/badge.svg)](https://github.com/OdysseusAnalytics/OdysseusCostModule/actions/workflows/R-CMD-check.yaml)
-[![Codecov](https://codecov.io/gh/OdysseusAnalytics/OdysseusCostModule/branch/main/graph/badge.svg)](https://codecov.io/gh/OdysseusAnalytics/OdysseusCostModule)
-<!-- badges: end -->
+> Healthcare Cost Analysis Module for OMOP Common Data Model
 
-**OdysseusCostModule** computes healthcare cost metrics for cohorts stored in
-observational databases that conform to the
-[OMOP Common Data Model](https://ohdsi.github.io/CommonDataModel/).
-It is part of the [Odysseus](https://odysseusinc.com/) ecosystem of OHDSI
-analytical tools.
+[![R](https://img.shields.io/badge/R-%3E%3D%204.2.0-blue)](https://cran.r-project.org/)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-Key capabilities:
+---
 
-- **Overall, domain-level, and concept-set-level costs** in a single call
-- **Per-person-per-year (PPPY) / per-person-per-month (PPPM)** normalised estimates
-- **Full distributional statistics** — mean, SD, P10/P25/median/P75/P90
-- **Encounter-based disease-attributed costs** (Samant et al. 2024 methodology)
-- **Java-free concept set resolution** — CIRCE expressions resolved in pure R, no CirceR needed
-- **Database-agnostic** — PostgreSQL, SQL Server, Oracle, BigQuery, Spark, and more
+## Overview
+
+**OdysseusCostModule** computes healthcare cost metrics for patient cohorts stored in observational databases that conform to the [OMOP CDM](https://ohdsi.github.io/CommonDataModel/) (v5.4). It provides a structured plan-execute workflow for calculating:
+
+- **Overall costs** — aggregate cost statistics across the full cohort
+- **Domain-level costs** — costs broken down by clinical domain (Condition, Drug, Procedure, Visit, etc.)
+- **Concept-set costs** — costs attributed to specific clinical concepts or concept hierarchies
+
+Results are normalised to per-person-per-year (PPPY) and per-person-per-month (PPPM) estimates and include distributional statistics (mean, median, percentiles). Multiple analysis windows (e.g., baseline, first year, full cohort) can be computed in a single run, with each window's results tagged by `window_id`.
 
 ---
 
 ## Installation
 
-Install the development version from GitHub:
-
-
-``` r
-# install.packages("remotes")
-remotes::install_github("OdysseusAnalytics/OdysseusCostModule")
+```r
+# Install from GitHub
+remotes::install_github("AlexanderAlexeyuk/OdysseusCostModule")
 ```
+
+**Dependencies** (installed automatically):
+
+| Package             | Role                                  |
+|---------------------|---------------------------------------|
+| `DatabaseConnector` | Database connectivity (multi-backend) |
+| `SqlRender`         | SQL dialect translation               |
+| `jsonlite`          | Concept-set JSON parsing              |
+
+Optional (for testing and vignettes): `duckdb`, `DBI`, `testthat`, `knitr`, `rmarkdown`.
 
 ---
 
 ## Quick Start
 
+### 1. Create a connection
 
-``` r
+```r
 library(OdysseusCostModule)
 library(DatabaseConnector)
 
-connectionDetails <- createConnectionDetails(
+connectionDetails <- DatabaseConnector::createConnectionDetails(
   dbms     = "postgresql",
-  server   = "localhost/ohdsi",
-  user     = "ohdsi_admin",
-  password = Sys.getenv("DB_PASSWORD")
+  server   = "your-server/your-database",
+  user     = "your_user",
+  password = "your_password",
+  port     = 5432
 )
-
-# 1-year post-index cost analysis for cohort 101
-results <- runAllCosts(
-  connectionDetails    = connectionDetails,
-  cdmDatabaseSchema    = "cdm_v5",
-  cohortDatabaseSchema = "results",
-  cohortTable          = "cohort",
-  cohortIds            = 101L,
-  window = list(
-    startWith   = "start",
-    startOffset = 0L,
-    endWith     = "start",
-    endOffset   = 365L
-  ),
-  costMeasures = c("total_charge", "paid_by_patient"),
-  which        = c("overall", "domain")
-)
-
-# results[[1]] — PPPY / PPPM normalised metrics
-# results[[2]] — distributional statistics (mean, SD, deciles)
 ```
 
----
+### 2. Define analysis windows
 
-## Analysis Types
-
-| `which` value | Function used | What it computes |
-|---------------|---------------|-----------------|
-| `"overall"` | `computeOverallCost()` | All-domain costs per person |
-| `"domain"` | `computeCostByDomain()` | Costs partitioned by clinical domain |
-| `"conceptSet"` | `computeCostByConceptSet()` | Costs for records matching CIRCE concept sets |
-
----
-
-## Supported Cost Measures
-
-Pass any combination to `costMeasures`:
-
-| Value | Description |
-|-------|-------------|
-| `total_charge` | Amount billed by the provider |
-| `total_cost` | Insurer's allowed / adjudicated amount |
-| `total_paid` | Total amount paid (payer + patient) |
-| `paid_by_payer` | Portion paid by the primary insurer |
-| `paid_by_patient` | Total patient out-of-pocket |
-| `paid_patient_copay` | Patient copayment |
-| `paid_patient_coinsurance` | Patient coinsurance |
-| `paid_patient_deductible` | Patient deductible contribution |
-
----
-
-## Concept Sets Without Java
-
-Concept set expressions exported from ATLAS (CIRCE JSON format) can be passed
-directly as R lists or JSON strings. No CirceR or JVM required.
-
-
-``` r
-# Type 2 Diabetes — concept 201826 and all its SNOMED descendants
-t2dm <- list(
-  items = list(
-    list(concept = list(CONCEPT_ID = 201826), includeDescendants = TRUE)
+```r
+windows <- list(
+  baseline = list(
+    startWith   = "start",
+    startOffset = -365,
+    endWith     = "start",
+    endOffset   = -1
+  ),
+  first_year = list(
+    startWith   = "start",
+    startOffset = 0,
+    endWith     = "start",
+    endOffset   = 365
+  ),
+  full_cohort = list(
+    startWith   = "start",
+    startOffset = 0,
+    endWith     = "end",
+    endOffset   = 0
   )
 )
+```
 
-results <- runAllCosts(
+Each window is defined relative to the cohort entry (`"start"`) or exit (`"end"`) date, with offsets in days. Negative offsets go backward in time.
+
+### 3. Build an analysis plan
+
+```r
+plan <- planAnalysis(
+  useOverallCost = list(
+    compute                 = TRUE,
+    excludeZeroCostPatients = TRUE,
+    excludeNegativeCosts    = TRUE,
+    costMeasures            = c("total_charge", "total_paid")
+  ),
+  useDomainCost = list(
+    compute                 = TRUE,
+    domainsToUse            = c("Condition", "Drug", "Procedure", "Visit"),
+    costMeasures            = c("total_charge", "total_paid"),
+    excludeNegativeCosts    = TRUE
+  ),
+  useConceptSetCost = list(
+    compute      = TRUE,
+    conceptSets  = list(
+      diabetes = list(items = list(
+        list(concept = list(CONCEPT_ID = 201826L), includeDescendants = TRUE),
+        list(concept = list(CONCEPT_ID = 443238L), includeDescendants = TRUE)
+      )),
+      hypertension = list(items = list(
+        list(concept = list(CONCEPT_ID = 1718517L), includeDescendants = TRUE)
+      ))
+    ),
+    domains              = c("Condition"),
+    costMeasures         = c("total_charge", "total_paid"),
+    excludeNegativeCosts = TRUE
+  ),
+  analysisWindows = windows   # optional: embed windows in the plan
+)
+
+print(plan)
+```
+
+### 4. Execute the analysis
+
+```r
+results <- executeCostAnalysis(
+  plan                 = plan,
   connectionDetails    = connectionDetails,
-  cdmDatabaseSchema    = "cdm_v5",
+  cdmDatabaseSchema    = "cdm",
   cohortDatabaseSchema = "results",
   cohortTable          = "cohort",
-  cohortIds            = 101L,
-  window       = list(startWith = "start", startOffset = 0L,
-                      endWith   = "start", endOffset   = 365L),
-  costMeasures = "total_charge",
-  which        = "conceptSet",
-  conceptSets  = list(t2dm = t2dm)
+  cohortIds            = c(1L, 2L),
+  workDatabaseSchema   = "results",
+  aggregateResults     = TRUE
 )
 ```
+
+### 5. Inspect results
+
+```r
+# Cost statistics per window
+head(results$costMetrics)
+
+# Distributional statistics (percentiles)
+head(results$costDistribution)
+```
+
+Result data frames include a `window_id` column and the window boundary columns (`start_with`, `start_offset`, `end_with`, `end_offset`) so you can pivot or filter by window easily.
 
 ---
 
 ## Analysis Windows
 
-Define any time window relative to cohort entry (`"start"`) or exit (`"end"`):
+A window specification controls which days relative to cohort entry/exit are included in the cost calculation:
 
+| Field          | Type      | Description                                          |
+|----------------|-----------|------------------------------------------------------|
+| `startWith`    | character | Anchor for the window start: `"start"` or `"end"`   |
+| `startOffset`  | integer   | Days offset from the anchor (negative = before)      |
+| `endWith`      | character | Anchor for the window end: `"start"` or `"end"`     |
+| `endOffset`    | integer   | Days offset from the anchor                          |
 
-``` r
-# 30-day post-index
-window_30d  <- list(startWith = "start", startOffset = 0L,
-                    endWith   = "start", endOffset   = 30L)
+**Examples:**
 
-# 6-month pre-index baseline
-window_pre  <- list(startWith = "start", startOffset = -180L,
-                    endWith   = "start", endOffset   = -1L)
+```r
+# 30-day post-index window
+list(startWith = "start", startOffset = 0, endWith = "start", endOffset = 30)
+
+# 365-day pre-index baseline
+list(startWith = "start", startOffset = -365, endWith = "start", endOffset = -1)
 
 # Full cohort observation period
-window_full <- list(startWith = "start", startOffset = 0L,
-                    endWith   = "end",   endOffset   = 0L)
+list(startWith = "start", startOffset = 0, endWith = "end", endOffset = 0)
 ```
 
 ---
 
-## Disease-Related Costs
+## Cost Measures
 
-Compute encounter-based, disease-attributed costs following
-[Samant et al. (2024)](https://doi.org/10.36469/jheor.2024.94505) — includes all
-costs for inpatient / outpatient / ED encounters where the disease concept appears
-as a primary or secondary diagnosis:
+The following cost columns from the OMOP CDM `cost` table are supported:
 
+| Measure                       | Description                          |
+|-------------------------------|--------------------------------------|
+| `total_charge`                | Total billed amount                  |
+| `total_cost`                  | Total cost to provider               |
+| `total_paid`                  | Total amount paid                    |
+| `paid_by_payer`               | Amount paid by the payer             |
+| `paid_by_patient`             | Amount paid by the patient           |
+| `paid_patient_copay`          | Patient copay portion                |
+| `paid_patient_coinsurance`    | Patient coinsurance portion          |
+| `paid_patient_deductible`     | Patient deductible portion           |
 
-``` r
-hf_cs <- list(items = list(
-  list(concept = list(CONCEPT_ID = 316139L), includeDescendants = TRUE)
-))
+---
 
-computeDiseaseRelatedCost(
-  connection        = connection,
-  cdmDatabaseSchema = "cdm_v5",
-  conceptSet        = hf_cs,
-  costMeasures      = "total_charge"
+## Database Backends
+
+OdysseusCostModule works with any database backend supported by [`DatabaseConnector`](https://ohdsi.github.io/DatabaseConnector/):
+
+- PostgreSQL
+- Microsoft SQL Server
+- Oracle
+- Google BigQuery
+- Amazon Redshift
+- DuckDB (for local/testing use)
+
+SQL is automatically translated to the target dialect via [`SqlRender`](https://ohdsi.github.io/SqlRender/).
+
+---
+
+## Low-Level API
+
+For advanced use, the individual computation functions can be called directly:
+
+```r
+connection <- DatabaseConnector::connect(connectionDetails)
+
+# Overall cohort costs
+computeOverallCost(connection, cdmDatabaseSchema, cohortDatabaseSchema,
+                   cohortTable, cohortIds, costMeasures = "total_paid")
+
+# Domain-level costs
+computeCostByDomain(connection, cdmDatabaseSchema, cohortDatabaseSchema,
+                    cohortTable, cohortIds, domainsToUse = c("Drug", "Procedure"),
+                    costMeasures = "total_paid")
+
+# Concept-set costs
+computeCostByConceptSet(connection, cdmDatabaseSchema, cohortDatabaseSchema,
+                        cohortTable, cohortIds, conceptSets = myConceptSets,
+                        costMeasures = "total_paid")
+
+DatabaseConnector::disconnect(connection)
+```
+
+---
+
+## Testing with Mock Data
+
+A built-in DuckDB mock CDM is available for local development and testing:
+
+```r
+mock <- createMockDuckdbOmopCdm(nPersons = 200, seed = 42)
+
+results <- runAllCosts(
+  connection           = mock$connection,
+  cdmDatabaseSchema    = "main",
+  cohortDatabaseSchema = "main",
+  cohortTable          = "cohort",
+  cohortIds            = 1L,
+  workDatabaseSchema   = "main",
+  windows              = list(
+    full = list(startWith = "start", startOffset = 0,
+                endWith   = "end",   endOffset   = 0)
+  ),
+  which        = c("overall", "domain"),
+  costMeasures = "total_charge"
 )
+
+DBI::dbDisconnect(mock$connection, shutdown = TRUE)
 ```
 
 ---
 
-## Package Options
+## Package Structure
 
-| Option | Effect |
-|--------|--------|
-| `OdysseusCostModule.quiet` | Suppress all progress messages |
-| `OdysseusCostModule.useAnsi` | Force on/off ANSI terminal colours |
-| `OdysseusCostModule.useUnicode` | Force on/off Unicode symbols |
-
-
-``` r
-# Suppress messages in batch jobs or R Markdown reports
-withr::with_options(
-  list(OdysseusCostModule.quiet = TRUE),
-  runAllCosts(...)
-)
 ```
-
----
-
-## Vignettes
-
-| Vignette | Topic |
-|----------|-------|
-| `vignette("introduction", package = "OdysseusCostModule")` | Architecture, OMOP cost domain overview, package options |
-| `vignette("getting-started", package = "OdysseusCostModule")` | Full walkthrough: connection → analysis → results |
-| `vignette("concept-sets", package = "OdysseusCostModule")` | CIRCE format, building concept set expressions, Java-free resolution |
-| `vignette("advanced", package = "OdysseusCostModule")` | Outlier trimming, disease-related costs, Oracle/BigQuery setup, visualisation |
+R/
+  plan.R                  # planAnalysis(), print.CostAnalysisPlan()
+  executeCostAnalysis.R   # executeCostAnalysis()
+  runAllCosts.R           # runAllCosts() — main orchestration
+  computeOverallCost.R    # computeOverallCost()
+  computeCostByDomain.R   # computeCostByDomain()
+  computeCostByConceptSet.R # computeCostByConceptSet()
+  computeCostStatistics.R # computeCostStatistics()
+  buildConceptSetQuery.R  # buildConceptSetQuery(), buildConceptSetQueries()
+  createWindows.R         # .createAnalysisWindows() (internal)
+  calculatePersonTime.R   # .calculatePersonTime() (internal)
+  mockDuckdbOmop.R        # createMockDuckdbOmopCdm()
+  utils.R                 # internal helpers
+inst/sql/sql_server/      # SqlRender-parameterised SQL templates
+```
 
 ---
 
 ## License
 
-Apache License 2.0 — see [LICENSE.md](LICENSE.md).
+Apache License 2.0 — see [LICENSE](LICENSE) for details.
 
+## Author
+
+Alexander Alexeyuk — <AlexanderAlexeyuk@gmail.com>

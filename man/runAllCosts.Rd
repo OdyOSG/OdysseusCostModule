@@ -13,16 +13,18 @@ runAllCosts(
   cohortIds = 13,
   workDatabaseSchema = cohortDatabaseSchema,
   tempEmulationSchema = NULL,
-  window,
+  window = NULL,
+  windows = NULL,
   costMeasures = "total_charge",
   conceptSets = NULL,
   which = c("overall", "domain", "conceptSet"),
-  resultTables = c("#c_metrics", "#c_distr"),
   domainsToUse = NULL,
+  conceptSetDomains = NULL,
   excludeNegativeCosts = TRUE,
   currencyExchangeTable = NULL,
   targetCurrencyConceptId = NULL,
-  excludeZeroCostPatients = FALSE
+  excludeZeroCostPatients = FALSE,
+  aggregateResults = TRUE
 )
 }
 \arguments{
@@ -45,11 +47,18 @@ or connection must be provided.}
 \item{tempEmulationSchema}{Schema for temp table emulation on database platforms that
 require it (e.g., Oracle, BigQuery).}
 
-\item{window}{List with elements defining the analysis time window:
-- startWith: Either "start" or "end" of cohort
-- startOffset: Days offset from startWith point (can be negative)
-- endWith: Either "start" or "end" of cohort
-- endOffset: Days offset from endWith point (can be negative)}
+\item{window}{\strong{Deprecated in favour of \code{windows}.}
+A single window specification (a list with \code{startWith},
+\code{startOffset}, \code{endWith}, \code{endOffset}).  Kept for
+backward compatibility; when both \code{window} and \code{windows}
+are supplied, \code{windows} takes precedence.}
+
+\item{windows}{A \emph{named} list of window specifications, each a
+list with elements \code{startWith}, \code{startOffset},
+\code{endWith}, \code{endOffset}.
+A single (unnamed) window list is also accepted and automatically
+wrapped.
+Default: \code{NULL} (falls back to \code{window}).}
 
 \item{costMeasures}{Character vector of cost measures to compute.
 Valid options include "total_charge", "total_cost", "total_paid",
@@ -76,9 +85,12 @@ Example:
 - "domain": Cost broken down by domain
 - "conceptSet": Cost associated with specific concept sets}
 
-\item{resultTables}{Names of temporary tables where results will be stored.}
-
 \item{domainsToUse}{(Optional) Character vector of domains to include in domain-level analysis.}
+
+\item{conceptSetDomains}{(Optional) Character vector of domains to search within when
+computing concept-set costs. \code{NULL} (default) searches all
+available domains. Valid values are the OMOP CDM domain names
+(e.g. \code{"Drug"}, \code{"Condition"}).}
 
 \item{excludeNegativeCosts}{Logical; if TRUE, filters out negative cost values from analysis.}
 
@@ -87,6 +99,9 @@ Example:
 \item{targetCurrencyConceptId}{(Future) Target currency concept ID for conversion.}
 
 \item{excludeZeroCostPatients}{Logical; if TRUE, excludes patients with zero costs from the analysis.}
+
+\item{aggregateResults}{Logical; if TRUE (default), returns aggregated statistics;
+otherwise returns raw cost rows.}
 }
 \value{
 A list containing the results data frames from the specified analyses.
@@ -104,6 +119,10 @@ This function runs a series of cost computations for a cohort. It processes the 
 \item Computes statistics on the cost results
 }
 
+Multiple analysis windows can be specified via the \code{windows} parameter.
+Each window is identified by its list name and results include a
+\code{window_id} column so that you can distinguish between windows.
+
 The function creates temporary tables during execution and cleans them up before returning.
 Cost measures represent different aspects of healthcare costs from the OMOP CDM cost table.
 }
@@ -117,7 +136,7 @@ connectionDetails <- DatabaseConnector::createConnectionDetails(
   password = "postgres"
 )
 
-# Define analysis window (30 days after cohort start)
+# Single window (backward compatible)
 window <- list(
   startWith = "start",
   startOffset = 0,
@@ -125,13 +144,32 @@ window <- list(
   endOffset = 30
 )
 
-# Run overall and domain-level cost analysis
 results <- runAllCosts(
   connectionDetails = connectionDetails,
   cdmDatabaseSchema = "cdm_synpuf",
   cohortDatabaseSchema = "results",
   cohortTable = "cohort",
   window = window,
+  costMeasures = c("total_charge", "total_paid"),
+  which = c("overall", "domain")
+)
+
+# Multiple windows
+windows <- list(
+  baseline    = list(startWith = "start", startOffset = -365,
+                     endWith   = "start", endOffset   = -1),
+  first_year  = list(startWith = "start", startOffset = 0,
+                     endWith   = "start", endOffset   = 365),
+  full_cohort = list(startWith = "start", startOffset = 0,
+                     endWith   = "end",   endOffset   = 0)
+)
+
+results <- runAllCosts(
+  connectionDetails = connectionDetails,
+  cdmDatabaseSchema = "cdm_synpuf",
+  cohortDatabaseSchema = "results",
+  cohortTable = "cohort",
+  windows = windows,
   costMeasures = c("total_charge", "total_paid"),
   which = c("overall", "domain")
 )

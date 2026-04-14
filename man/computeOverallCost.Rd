@@ -10,14 +10,7 @@ computeOverallCost(
   workDatabaseSchema,
   tempEmulationSchema = NULL,
   costMeasures = "total_charge",
-  excludeNegativeCosts = TRUE,
-  sourceTable = "#overall_cost",
-  sessionPrefix = "",
-  excludeZeroCostPatients = FALSE,
-  outlierMethod = c("none", "person_total_quantile"),
-  outlierUpperQuantile = 0.995,
-  outlierMinPersons = 100,
-  winsorizeInsteadOfDelete = FALSE
+  excludeNegativeCosts = TRUE
 )
 }
 \arguments{
@@ -34,26 +27,6 @@ Valid options are defined by \code{.validCostMeasures()} (e.g., "total_charge", 
 Default is "total_charge".}
 
 \item{excludeNegativeCosts}{Logical flag indicating whether to exclude negative cost values (default: TRUE)}
-
-\item{sourceTable}{Name of the table where the overall cost results will be stored (default: "#overall_cost")}
-
-\item{sessionPrefix}{Prefix to use for temporary table names to avoid collisions (default: "").}
-
-\item{excludeZeroCostPatients}{Logical flag indicating whether to exclude patients whose total
-cost for the entire analysis window sums to zero (default: FALSE).}
-
-\item{outlierMethod}{Method used for handling outliers based on person-level total cost.
-Options are "none" or "person_total_quantile" (default: "none").}
-
-\item{outlierUpperQuantile}{If \code{outlierMethod} is 'person_total_quantile', the upper percentile
-to use as the threshold for trimming or winsorizing (default: 0.995).}
-
-\item{outlierMinPersons}{Minimum number of persons required in a stratum (cohort + cost measure)
-to perform quantile-based outlier trimming (default: 100).}
-
-\item{winsorizeInsteadOfDelete}{Logical. If TRUE and trimming is performed, costs above the quantile
-are capped at the threshold value (winsorization). If FALSE, all
-cost records for the outlier person/stratum are deleted (default: FALSE).}
 }
 \value{
 Invisible NULL. Results are written to the specified \code{sourceTable} in the \code{workDatabaseSchema}.
@@ -87,16 +60,13 @@ computeOverallCost(
   costMeasures = "total_charge"
 )
 
-# Compute total cost, exclude zero-cost patients, and winsorize outliers at 99th percentile
+# Compute total cost without excluding negative costs
 computeOverallCost(
   connection = connection,
   cdmDatabaseSchema = "cdm_schema",
   workDatabaseSchema = "work_schema",
   costMeasures = "total_cost",
-  excludeZeroCostPatients = TRUE,
-  outlierMethod = "person_total_quantile",
-  outlierUpperQuantile = 0.99,
-  winsorizeInsteadOfDelete = TRUE
+  excludeNegativeCosts = FALSE
 )
 }
 

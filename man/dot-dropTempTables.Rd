@@ -4,23 +4,11 @@
 \alias{.dropTempTables}
 \title{Drop Temporary Tables}
 \usage{
-.dropTempTables(
-  connection,
-  sessionPrefix,
-  tablesToDrop,
-  tempEmulationSchema = NULL
-)
+.dropTempTables(connection, tablesToDrop, tempEmulationSchema = NULL)
 }
 \arguments{
 \item{connection}{A \code{\link[DatabaseConnector]{connect}} database
 connection object.}
-
-\item{sessionPrefix}{Character string.
-A prefix used to construct the names of common utility temporary
-tables.
-The function will attempt to drop
-\code{#<sessionPrefix>aw} and
-\code{#<sessionPrefix>person_time}.}
 
 \item{tablesToDrop}{Character vector of temporary table names to drop.
 Names should include the leading \code{#} if they are true temporary

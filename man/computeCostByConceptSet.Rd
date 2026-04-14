@@ -12,8 +12,9 @@ computeCostByConceptSet(
   conceptSets,
   costMeasures = "total_charge",
   sourceTable = "#cost_by_concept_set",
-  sessionPrefix = "",
-  excludeNegativeCosts = TRUE
+  excludeNegativeCosts = TRUE,
+  domainsToUse = NULL,
+  sessionPrefix = ""
 )
 }
 \arguments{
@@ -80,15 +81,22 @@ Defaults to \code{"#cost_by_concept_set"} (a temporary table).
 Supply a fully qualified name (e.g.,
 \code{"work_schema.cost_by_concept_set"}) to persist the output.}
 
-\item{sessionPrefix}{Character string.
-Prefix prepended to the names of internal utility temporary tables
-(e.g., the analysis-window table and the concept-set lookup table)
-to avoid collisions when multiple analyses run concurrently.
-Defaults to \code{""} (empty string).}
-
 \item{excludeNegativeCosts}{Logical.
 If \code{TRUE} (default), rows with negative cost values are excluded
 from the aggregation.}
+
+\item{domainsToUse}{Character vector of OMOP CDM domain names to
+include in the analysis, or \code{NULL} (default) to iterate over all
+domains in the OMOP CDM model: \code{"Condition"},
+\code{"Drug"}, \code{"Procedure"}, \code{"Device"},
+\code{"Measurement"}, \code{"Observation"}, \code{"Visit"}.
+Supplying a subset reduces the number of SQL iterations and focuses
+the cost attribution on clinically relevant domains.}
+
+\item{sessionPrefix}{Character string.
+Prefix appended to internal temporary table names used by this function
+(for example \code{#<sessionPrefix>concept_sets}).
+Defaults to \code{""}.}
 }
 \value{
 Called for its side effect.
@@ -114,8 +122,8 @@ temporary lookup table (\code{#<sessionPrefix>concept_sets}) via
 Empty queries are silently dropped; an error is raised if all
 queries are empty.
 \item \strong{Domain \eqn{\times}{x} measure \eqn{\times}{x}
-concept-set iteration} — For every combination of OMOP CDM domain
-(as returned by \code{\link{getCostDomains}}), cost measure in
+concept-set iteration} — For every combination of OMOP CDM domain,
+cost measure in
 \code{costMeasures}, and concept-set name, the parameterised SQL
 template \file{ComputeCostByConceptSet.sql} is rendered, translated
 for the target DBMS, and executed.
@@ -206,8 +214,6 @@ disconnect(conn)
 
 }
 \seealso{
-\code{\link{getCostDomains}} for the domain configuration used
-internally,
 \code{\link{buildConceptSetQueries}} (and
 \code{\link{buildConceptSetQuery}}) for concept-set SQL generation,
 \code{\link{createConceptSetTempTable}} for materialising concept sets,

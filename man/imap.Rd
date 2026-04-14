@@ -5,6 +5,7 @@
 \alias{imap_chr}
 \alias{imap_dbl}
 \alias{imap_dfr}
+\alias{iwalk}
 \title{Apply a Function to Each Element with Its Index or Name}
 \usage{
 imap(.x, .f, ...)
@@ -14,6 +15,8 @@ imap_chr(.x, .f, ...)
 imap_dbl(.x, .f, ...)
 
 imap_dfr(.x, .f, ...)
+
+iwalk(.x, .f, ...)
 }
 \arguments{
 \item{.x}{A list or atomic vector.}
@@ -40,6 +43,8 @@ A numeric (double) vector.
 
 A \code{data.frame} created by row-binding per-element
 results.
+
+Invisibly returns \code{.x} (called for side effects).
 }
 \description{
 A family of indexed mapping functions modelled after

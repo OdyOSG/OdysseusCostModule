@@ -1,23 +1,20 @@
 WITH person_year_costs AS (
   SELECT
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,
     cost_measure,
     subject_id,
-    YEAR(event_date) AS trend_year,
-    {@use_adjusted_cost} ? {
-      SUM(adjusted_cost_value)
-    } : {
-      SUM(cost_value)
-    } AS person_total_cost
-  FROM @source_table
+    YEAR(event_date) AS trend_year
+      SUM(cost_value)   AS person_total_cost
+  FROM #overall_cost_tmp
   WHERE event_date IS NOT NULL
-    {@use_adjusted_cost} ? { AND adjusted_cost_value IS NOT NULL }
     {@min_year_filter} ? { AND YEAR(event_date) >= @min_year }
     {@max_year_filter} ? { AND YEAR(event_date) <= @max_year }
   GROUP BY
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,
     cost_measure,
@@ -27,22 +24,24 @@ WITH person_year_costs AS (
 ranked_costs AS (
   SELECT
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,
     cost_measure,
     trend_year,
     person_total_cost,
     ROW_NUMBER() OVER (
-      PARTITION BY cohort_definition_id, analysis_type, cost_domain_id, cost_measure, trend_year
+      PARTITION BY cohort_definition_id, window_id, analysis_type, cost_domain_id, cost_measure, trend_year
       ORDER BY person_total_cost
     ) AS rn,
     COUNT(*) OVER (
-      PARTITION BY cohort_definition_id, analysis_type, cost_domain_id, cost_measure, trend_year
+      PARTITION BY cohort_definition_id, window_id, analysis_type, cost_domain_id, cost_measure, trend_year
     ) AS cnt
   FROM person_year_costs
 )
 SELECT
   pyc.cohort_definition_id,
+  pyc.window_id,
   pyc.analysis_type,
   pyc.cost_domain_id,
   pyc.cost_measure,
@@ -55,12 +54,14 @@ SELECT
 FROM person_year_costs pyc
 LEFT JOIN ranked_costs rc
   ON rc.cohort_definition_id = pyc.cohort_definition_id
+  AND rc.window_id = pyc.window_id
   AND rc.analysis_type = pyc.analysis_type
   AND rc.cost_domain_id = pyc.cost_domain_id
   AND rc.cost_measure = pyc.cost_measure
   AND rc.trend_year = pyc.trend_year
 GROUP BY
   pyc.cohort_definition_id,
+  pyc.window_id,
   pyc.analysis_type,
   pyc.cost_domain_id,
   pyc.cost_measure,

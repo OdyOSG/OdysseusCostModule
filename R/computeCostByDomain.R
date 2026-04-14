@@ -16,7 +16,7 @@
 #' @param sourceTable Character string specifying the name of the table where results will be stored.
 #'                    Default is "#cost_by_domain".
 #' @param domainsToUse Character vector specifying which domains to calculate costs for.
-#'                     Must be a subset of the domains returned by getCostDomains().
+#'                     Must be a subset of the OMOP CDM domain names.
 #'                     Default is all available domains.
 #' @return No return value. Results are written to the specified sourceTable in the workDatabaseSchema.
 #'
@@ -49,7 +49,7 @@
 #' }
 #'
 #' @seealso
-#' \code{\link{getCostDomains}}, \code{\link{computeOverallCost}}
+#' \code{\link{computeOverallCost}}
 #'
 #' @export
 computeCostByDomain <- function(
@@ -99,8 +99,6 @@ computeCostByDomain <- function(
         domain_date_column = domains[[domain]]$dateColumn,
         domain_id_column = domains[[domain]]$idColumn,
         cost_measure = measure,
-        analysis_window = "#an_window",
-        cpi_adjustment = "FALSE",
         exclude_negative = if (excludeNegativeCosts) "TRUE" else "FALSE",
         tempEmulationSchema = tempEmulationSchema,
         warnOnMissingParameters = FALSE

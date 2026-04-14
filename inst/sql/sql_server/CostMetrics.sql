@@ -5,8 +5,12 @@
 -- 1. Overall Cost Metrics (All Domains Combined)
 -- ============================================================
 
-CREATE TABLE IF NOT EXISTS @result_table (
+IF OBJECT_ID('tempdb..#result_cost_metrics_tmp', 'U') IS NOT NULL
+  DROP TABLE #result_cost_metrics_tmp;
+
+CREATE TABLE #result_cost_metrics_tmp  (
   cohort_definition_id BIGINT NOT NULL,
+  window_id VARCHAR(255) NOT NULL,
   analysis_type VARCHAR(20) DEFAULT 'cost_metrics' NOT NULL,
   cost_domain_id VARCHAR(50) NOT NULL,
   cost_measure VARCHAR(50) NOT NULL,
@@ -15,11 +19,6 @@ CREATE TABLE IF NOT EXISTS @result_table (
   cost_pppy DECIMAL(18, 1) NULL,
   cost_pppq DECIMAL(18, 1) NULL,
   cost_pppm DECIMAL(18, 1) NULL,
-  -- Adjusted cost metrics
-  total_adjusted_cost BIGINT,
-  adjusted_cost_pppy DECIMAL(18, 1) NULL,
-  adjusted_cost_pppq DECIMAL(18, 1) NULL,
-  adjusted_cost_pppm DECIMAL(18, 1) NULL,
   -- Denominators
   total_person_years DECIMAL(18, 1) NULL,
   total_person_quarters DECIMAL(18, 1) NULL,
@@ -28,8 +27,9 @@ CREATE TABLE IF NOT EXISTS @result_table (
   person_count INT NULL
 );
 
-INSERT INTO @result_table (
+INSERT INTO #result_cost_metrics_tmp (
   cohort_definition_id,
+  window_id,
   analysis_type,
   cost_domain_id,  -- ADDED
   cost_measure,
@@ -37,10 +37,6 @@ INSERT INTO @result_table (
   cost_pppy,
   cost_pppq,
   cost_pppm,
-  total_adjusted_cost,
-  adjusted_cost_pppy,
-  adjusted_cost_pppq,
-  adjusted_cost_pppm,
   total_person_years,
   total_person_quarters,
   total_person_months,
@@ -49,31 +45,28 @@ INSERT INTO @result_table (
 )
 SELECT
   oc.cohort_definition_id,
+  oc.window_id,
   oc.analysis_type,
-  oc.cost_domain_id,  -- ADDED
+  oc.cost_domain_id, 
   oc.cost_measure,
   -- Original cost metrics
   COALESCE(SUM(oc.cost_value), 0) AS total_cost,
   COALESCE(SUM(oc.cost_value) / NULLIF(SUM(pt.person_years), 0), 0) AS cost_pppy,
   COALESCE(SUM(oc.cost_value) / NULLIF(SUM(pt.person_quarters), 0), 0) AS cost_pppq,
   COALESCE(SUM(oc.cost_value) / NULLIF(SUM(pt.person_months), 0), 0) AS cost_pppm,
-  -- Adjusted cost metrics
-  COALESCE(SUM(oc.adjusted_cost_value), 0) AS total_adjusted_cost,
-  COALESCE(SUM(oc.adjusted_cost_value) / NULLIF(SUM(pt.person_years), 0), 0) AS adjusted_cost_pppy,
-  COALESCE(SUM(oc.adjusted_cost_value) / NULLIF(SUM(pt.person_quarters), 0), 0) AS adjusted_cost_pppq,
-  COALESCE(SUM(oc.adjusted_cost_value) / NULLIF(SUM(pt.person_months), 0), 0) AS adjusted_cost_pppm,
-  -- Denominators
   SUM(pt.person_years) AS total_person_years,
   SUM(pt.person_quarters) AS total_person_quarters,
   SUM(pt.person_months) AS total_person_months,
   SUM(pt.person_days) AS total_person_days,
   COUNT(DISTINCT oc.subject_id) AS person_count
-FROM @source_table oc
-INNER JOIN #@person_time pt
+FROM #overall_cost_tmp oc
+INNER JOIN #person_time_tmp pt
   ON pt.person_id = oc.subject_id
  AND pt.cohort_definition_id = oc.cohort_definition_id
+ AND pt.window_id = oc.window_id
 GROUP BY
   oc.cohort_definition_id,
+  oc.window_id,
   oc.analysis_type,
-  oc.cost_domain_id,  -- ADDED
+  oc.cost_domain_id,
   oc.cost_measure;

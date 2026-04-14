@@ -12,7 +12,6 @@ computeCostByDomain(
   costMeasures = "total_charge",
   excludeNegativeCosts = TRUE,
   sourceTable = "#cost_by_domain",
-  sessionPrefix = "",
   domainsToUse = names(getCostDomains())
 )
 }
@@ -36,11 +35,8 @@ Default is TRUE.}
 \item{sourceTable}{Character string specifying the name of the table where results will be stored.
 Default is "#cost_by_domain".}
 
-\item{sessionPrefix}{Character string prefix to add to temporary table names to avoid collisions.
-Default is an empty string.}
-
 \item{domainsToUse}{Character vector specifying which domains to calculate costs for.
-Must be a subset of the domains returned by getCostDomains().
+Must be a subset of the OMOP CDM domain names.
 Default is all available domains.}
 }
 \value{
@@ -81,5 +77,5 @@ DatabaseConnector::disconnect(connection)
 
 }
 \seealso{
-\code{\link{getCostDomains}}, \code{\link{computeOverallCost}}
+\code{\link{computeOverallCost}}
 }

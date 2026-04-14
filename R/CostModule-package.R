@@ -1,5 +1,5 @@
 #' @keywords internal
-#' @importFrom stats aggregate quantile runif
+#' @importFrom stats aggregate quantile runif setNames
 "_PACKAGE"
 
 ## usethis namespace: start

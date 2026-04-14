@@ -12,7 +12,7 @@
   cohortTable,
   cohortIds,
   window,
-  sessionPrefix = ""
+  windowId = "default"
 )
 }
 \arguments{
@@ -34,6 +34,9 @@ This parameter can be NULL for platforms that do not require this.}
 - startOffset: Days to add/subtract from startWith date
 - endWith: Event to use as window end (e.g., 'cohort_end_date')
 - endOffset: Days to add/subtract from endWith date}
+
+\item{windowId}{Character scalar. Identifier for this analysis window.
+Defaults to \code{"default"}.}
 }
 \value{
 Nothing is returned but creates the #analysis_window temp table in the database

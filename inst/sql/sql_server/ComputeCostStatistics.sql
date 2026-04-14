@@ -1,6 +1,10 @@
 -- Create the result table
-CREATE TABLE IF NOT EXISTS @result_table (
+IF OBJECT_ID('tempdb..#cost_dist_tmp', 'U') IS NOT NULL
+  DROP TABLE #cost_dist_tmp;
+
+CREATE TABLE #cost_dist_tmp (
   cohort_definition_id BIGINT,
+  window_id VARCHAR(255),
   analysis_type VARCHAR(20),
   cost_domain_id VARCHAR(50),
   avg_value FLOAT,
@@ -18,17 +22,19 @@ CREATE TABLE IF NOT EXISTS @result_table (
 WITH ranked_data AS (
   SELECT
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,  -- ADDED
     @stat_column AS value_cost,
-    ROW_NUMBER() OVER (PARTITION BY cohort_definition_id, analysis_type, cost_domain_id ORDER BY @stat_column) AS rn,  -- ADDED cost_domain_id
-    COUNT(*) OVER (PARTITION BY cohort_definition_id, analysis_type, cost_domain_id) AS cnt  -- ADDED cost_domain_id
-  FROM @source_table
+    ROW_NUMBER() OVER (PARTITION BY cohort_definition_id, window_id, analysis_type, cost_domain_id ORDER BY @stat_column) AS rn,  -- ADDED cost_domain_id
+    COUNT(*) OVER (PARTITION BY cohort_definition_id, window_id, analysis_type, cost_domain_id) AS cnt  -- ADDED cost_domain_id
+  FROM #overall_cost_tmp
   WHERE @stat_column IS NOT NULL
 ),
 percentile_values AS (
   SELECT
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,  -- ADDED
     MAX(CASE WHEN rn = CEILING(cnt * 0.10) THEN value_cost END) AS p10_value,
@@ -37,23 +43,25 @@ percentile_values AS (
     MAX(CASE WHEN rn = CEILING(cnt * 0.75) THEN value_cost END) AS p75_value,
     MAX(CASE WHEN rn = CEILING(cnt * 0.90) THEN value_cost END) AS p90_value
   FROM ranked_data
-  GROUP BY cohort_definition_id, analysis_type, cost_domain_id  -- ADDED cost_domain_id
+  GROUP BY cohort_definition_id, window_id, analysis_type, cost_domain_id
 ),
 basic_stats AS (
   SELECT
     cohort_definition_id,
+    window_id,
     analysis_type,
     cost_domain_id,
     AVG(CAST(@stat_column AS FLOAT)) AS avg_value,
     STDEV(@stat_column) AS stdev_value,
     MIN(@stat_column) AS min_value,
     MAX(@stat_column) AS max_value
-  FROM @source_table
+  FROM #overall_cost_tmp
   WHERE @stat_column IS NOT NULL
-  GROUP BY cohort_definition_id, analysis_type, cost_domain_id
+  GROUP BY cohort_definition_id, window_id, analysis_type, cost_domain_id
 )
-INSERT INTO @result_table (
+INSERT INTO #cost_dist_tmp (
   cohort_definition_id,
+  window_id,
   analysis_type,
   cost_domain_id,
   avg_value,
@@ -68,6 +76,7 @@ INSERT INTO @result_table (
 )
 SELECT
   b.cohort_definition_id,
+  b.window_id,
   b.analysis_type,
   b.cost_domain_id,
   b.avg_value,
@@ -82,5 +91,6 @@ SELECT
 FROM basic_stats b
 INNER JOIN percentile_values p
   ON b.cohort_definition_id = p.cohort_definition_id
+  AND b.window_id = p.window_id
   AND b.analysis_type = p.analysis_type
   AND b.cost_domain_id = p.cost_domain_id;

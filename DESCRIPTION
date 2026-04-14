@@ -1,21 +1,18 @@
 Package: OdysseusCostModule
-Title: Healthcare Cost Analysis Module for OMOP CDM Cohorts
+Title: Healthcare Cost Analysis Module for Common Data Model
 Version: 0.0.1
 Authors@R: 
     person("Alexander", "Alexeyuk", , "AlexanderAlexeyuk@gmail.com", role = c("aut", "cre"))
 Description: Computes healthcare cost metrics for cohorts stored in observational
-    databases that conform to the "OMOP" Common Data Model (CDM). Provides functions
-    to calculate overall, domain-level, and concept-set-level costs across
-    configurable analysis windows, including per-person-per-year (PPPY) and
-    per-person-per-month (PPPM) normalised estimates, distributional statistics,
-    and encounter-based disease-attributed costs following the methodology of
-    Samant et al. (2024). Concept set expressions in CIRCE format are resolved
-    to SQL in pure R without requiring Java or CirceR. Supports PostgreSQL,
-    Microsoft SQL Server, Oracle, Google BigQuery, and any other backend
-    compatible with the 'DatabaseConnector' package.
-License: Apache License (>= 2)
+    databases that conform to the Observational Medical Outcomes Partnership
+    Common Data Model. Provides functions to calculate overall, domain-level, 
+    and concept-set-level costs across configurable analysis windows, including 
+    per-person-per-year and per-person-per-month normalised 
+    estimates, and distributional statistics. Supports backends compatible 
+    with the 'DatabaseConnector' package.
+License: Apache License 2.0
 Depends:
-    R (>= 4.1.0)
+    R (>= 4.2.0)
 Imports:
     DatabaseConnector,
     SqlRender,
@@ -27,8 +24,7 @@ Suggests:
     withr,
     knitr,
     rmarkdown
-VignetteBuilder: knitr
-Config/testthat/edition: 3
 Encoding: UTF-8
+Config/testthat/edition: 3
 Roxygen: list(markdown = TRUE)
 RoxygenNote: 7.3.3
