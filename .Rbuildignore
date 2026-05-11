@@ -3,6 +3,7 @@
 ^LICENSE$
 ^LICENSE\.md$
 ^README\.Rmd$
+^README\.md$
 ^cran-comments\.md$
 ^.vscode$
 ^\.github$

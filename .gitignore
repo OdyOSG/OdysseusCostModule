@@ -6,3 +6,5 @@ extras/
 .DS_Store
 .quarto
 extras/
+.vscode
+OCostM.md

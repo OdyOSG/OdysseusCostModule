@@ -2,9 +2,6 @@
 
 > Healthcare Cost Analysis Module for OMOP Common Data Model
 
-[![R](https://img.shields.io/badge/R-%3E%3D%204.2.0-blue)](https://cran.r-project.org/)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-
 ---
 
 ## Overview
@@ -22,8 +19,12 @@ Results are normalised to per-person-per-year (PPPY) and per-person-per-month (P
 ## Installation
 
 ```r
+#install.packages("pak") # if not already installed
+# Install from CRAN
+pak::pak("OdysseusCostModule")
+
 # Install from GitHub
-remotes::install_github("AlexanderAlexeyuk/OdysseusCostModule")
+pak::pak("OdyOSG/OdysseusCostModule")
 ```
 
 **Dependencies** (installed automatically):
@@ -189,20 +190,6 @@ The following cost columns from the OMOP CDM `cost` table are supported:
 | `paid_patient_coinsurance`    | Patient coinsurance portion          |
 | `paid_patient_deductible`     | Patient deductible portion           |
 
----
-
-## Database Backends
-
-OdysseusCostModule works with any database backend supported by [`DatabaseConnector`](https://ohdsi.github.io/DatabaseConnector/):
-
-- PostgreSQL
-- Microsoft SQL Server
-- Oracle
-- Google BigQuery
-- Amazon Redshift
-- DuckDB (for local/testing use)
-
-SQL is automatically translated to the target dialect via [`SqlRender`](https://ohdsi.github.io/SqlRender/).
 
 ---
 
@@ -282,7 +269,7 @@ inst/sql/sql_server/      # SqlRender-parameterised SQL templates
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE) for details.
+Apache License 2.0 
 
 ## Author
 
